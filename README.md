@@ -132,3 +132,16 @@ python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outp
 ```
 
 adapt 训练一个二维残差网络，输入为预测 Mel、时频局部对比、谐波先验和有声标记。随机片段中约 15% 采用真实 Mel 作输入以约束过度修复。Vocos 参数冻结，梯度通过其主干和波形输出层回传。损失由 Mel L1、512/1024/2048 点多分辨率 STFT 对数幅度与谱收敛误差、修正量惩罚组成。训练时裁掉片段边缘，不逐点比较相位。compare 可在修复后叠加 --detail，建议另存并与单独修复及原有输出盲听。仅加载可信本地权重。
+
+### Vocos 局部微调
+
+复用以上五折预测及其对应原声。以下命令只更新 Vocos 输入卷积和前两个 ConvNeXt 块，保留原始权重。输出 vocos.pt 只包含这三部分的参数，需要和原始 --weights 一同加载。
+
+```sh
+python -m litesvc adapt outputs/features5/report.json outputs/oof5 outputs/period5 --source ../characters/lan --weights checkpoints/pytorch_model.bin --tune-vocos --periodicity --steps 1200
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/vp-final-2/listen --ensemble outputs/wide5/best.pt --adapter outputs/adapter5/adapter.pt --source ../characters/lan --weights checkpoints/pytorch_model.bin --vocos-tuning outputs/period5/vocos.pt
+```
+
+每批随机选取训练片段，约 30% 使用真实 Mel，其余使用五折预测。原始 Vocos 在真实 Mel 上的隐藏特征提供约束。基础版本使用多分辨率频谱损失和隐藏特征损失。额外开启 --periodicity 会约束 1024 点窗内的归一化自相关及其相邻帧变化，同时加大真实 Mel 特征约束。比较两组实验时请分开保存。compare 对 real 和 predicted 使用同一版声码器。省略 --vocos-tuning 即可恢复原版。
+
+复现之前的三种输入时保持 --ensemble 不变。1 号仅用 --detail，2 号仅用 --adapter，3 号同时用两者。训练阶段声码器看到的是未经这些后处理的五折预测。

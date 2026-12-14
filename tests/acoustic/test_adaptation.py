@@ -148,3 +148,49 @@ class Adaptation(unittest.TestCase):
         self.assertEqual(sr, 24000)
         self.assertTrue(np.isfinite(x).all())
         self.assertGreater(x.std(), 1e-5)
+
+        tuned = self.root / "tuned"
+        self.cli(
+            "adapt",
+            tuned,
+            "--tune-vocos",
+            "--periodicity",
+            "--weights",
+            os.environ["LITESVC_WEIGHTS"],
+            "--source",
+            self.root,
+            "--steps",
+            "2",
+            "--batch-size",
+            "2",
+        )
+        log = json.loads((tuned / "vocos.json").read_text())
+        self.assertLess(log["trainable"], log["total"])
+        self.assertGreater(log["trainable"], 0)
+        other = self.root / "second"
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "litesvc",
+                "compare",
+                self.report,
+                run / "best.pt",
+                other,
+                "--source",
+                self.root,
+                "--weights",
+                os.environ["LITESVC_WEIGHTS"],
+                "--device",
+                "cpu",
+                "--adapter",
+                out / "adapter.pt",
+                "--vocos-tuning",
+                tuned / "vocos.pt",
+            ],
+            check=True,
+        )
+        y, _ = sf.read(other / comparison["items"][0]["predicted"])
+        self.assertTrue(np.isfinite(y).all())
+        self.assertGreater(y.std(), 1e-5)
+        self.assertFalse(np.array_equal(x, y))

@@ -190,6 +190,10 @@ def adapt(args):
     device = args.device
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
+    if args.periodicity and not args.tune_vocos:
+        raise ValueError("--periodicity requires --tune-vocos")
+    if args.tune_vocos:
+        return tune_vocos(args, samples, start)
     model = MelAdapter().to(device)
     vocoder = load_vocos(args.weights).requires_grad_(False).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=0.00025)
@@ -248,4 +252,105 @@ def adapt(args):
             )
             torch.save(model.state_dict(), args.output / "adapter.pt")
             (args.output / "adaptation.json").write_text(json.dumps(log, indent=2))
+            print(step, log["curve"][-1], log["seconds"], flush=True)
+
+
+def vocos_layers(vocoder):
+    backbone = vocoder.backbone
+    return nn.ModuleList([backbone.embed, *backbone.convnext[:2]])
+
+
+def periodicity_loss(pred, ref):
+    """Match short-time autocorrelation and its temporal changes without phase alignment."""
+    frames = torch.cat([pred, ref]).unfold(1, 1024, 256)
+    frames = frames * torch.hann_window(1024, device=pred.device)
+    power = torch.fft.rfft(frames, n=2048).abs().square()
+    corr = torch.fft.irfft(power, n=2048)
+    a, b = (corr[:, :, 32:320] / corr[:, :, :1].clamp_min(0.01)).chunk(2)
+    error = a - b
+    return error.abs().mean() + 0.5 * error.diff(dim=1).abs().mean()
+
+
+def tune_vocos(args, samples, start):
+    from .reconstruct import load_vocos
+    from copy import deepcopy
+
+    device = args.device
+    base = load_vocos(args.weights).requires_grad_(False).to(device)
+    model = deepcopy(base)
+    layers = vocos_layers(model).requires_grad_(True)
+    opt = torch.optim.AdamW(layers.parameters(), lr=1e-5, weight_decay=0.0)
+    schedule = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.steps, eta_min=1e-6)
+    length = min(96, min(len(ex[0]) for ex in samples))
+    if length < 20:
+        raise ValueError("Use clips with at least 20 frames")
+    margin = min(8, (length - 10) // 2) * 256
+    rng = random.Random(args.seed)
+    args.output.mkdir(parents=True, exist_ok=True)
+    log = dict(
+        seed=args.seed,
+        steps=args.steps,
+        examples=len(samples),
+        batch_size=args.batch_size,
+        lr=1e-5,
+        clean_probability=0.3,
+        periodicity=args.periodicity,
+        device=device,
+        trainable=sum(p.numel() for p in layers.parameters()),
+        total=sum(p.numel() for p in model.parameters()),
+        curve=[],
+    )
+    for step in range(1, args.steps + 1):
+        parts = []
+        for _ in range(args.batch_size):
+            pred, _, _, mel, wav = rng.choice(samples)
+            j = rng.randint(0, len(pred) - length)
+            clean = rng.random() < 0.3
+            clip = slice(j, j + length)
+            parts.append(
+                (
+                    (mel if clean else pred)[clip],
+                    mel[clip],
+                    wav[j * 256 : (j + length - 1) * 256],
+                    clean,
+                )
+            )
+        x, ref, audio = [torch.stack(v).to(device) for v in list(zip(*parts))[:3]]
+        clean = torch.tensor([p[3] for p in parts], device=device)
+        with torch.no_grad():
+            teacher = base.backbone(ref.transpose(1, 2))
+        hidden = model.backbone(x.transpose(1, 2))
+        y = model.head(hidden)
+        # Align clean features strongly; allow more correction on synthetic inputs.
+        anchor = (hidden - teacher).abs().mean((1, 2))
+        spec = spectral_loss(y[:, margin:-margin], audio[:, margin:-margin])
+        if args.periodicity:
+            period = periodicity_loss(y[:, margin:-margin], audio[:, margin:-margin])
+            loss = spec + 2 * period + (anchor * torch.where(clean, 2.0, 0.12)).mean()
+        else:
+            loss = spec + (anchor * torch.where(clean, 1.0, 0.12)).mean()
+        opt.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(
+            layers.parameters(), 1.0, error_if_nonfinite=True
+        )
+        opt.step()
+        schedule.step()
+        if step == 1 or step % 100 == 0 or step == args.steps:
+            log["curve"].append(
+                dict(step=step, spectral=spec.item(), anchor=anchor.mean().item())
+            )
+            log.update(
+                seconds=time.perf_counter() - start,
+                peak_cuda_bytes=torch.cuda.max_memory_allocated()
+                if device == "cuda"
+                else 0,
+            )
+            if step == args.steps or step % 400 == 0:
+                torch.save(
+                    layers.state_dict(),
+                    args.output
+                    / ("vocos.pt" if step == args.steps else f"vocos-{step}.pt"),
+                )
+            (args.output / "vocos.json").write_text(json.dumps(log, indent=2))
             print(step, log["curve"][-1], log["seconds"], flush=True)

@@ -411,6 +411,12 @@ def compare(args):
     del model, second
     acoustic_seconds = time.perf_counter() - start
     vocoder = load_vocos(args.weights).to(device)
+    if args.vocos_tuning:
+        from .adaptation import vocos_layers
+
+        vocos_layers(vocoder).load_state_dict(
+            torch.load(args.vocos_tuning, weights_only=True, map_location="cpu")
+        )
     for i, (original, real, pred) in enumerate(pairs):
         for key, signal in (
             ("original", original),
@@ -427,7 +433,9 @@ def compare(args):
                 raise ValueError(
                     f"Invalid {key} reconstruction for {items[i]['source']}"
                 )
-            if key == "predicted" and (args.detail or args.adapter):
+            if key == "predicted" and (
+                args.detail or args.adapter or args.vocos_tuning
+            ):
                 signal = signal / (signal.abs().max() / 0.97).clamp_min(1.0)
             name = f"{i + 1:02d}-{key}.wav"
             sf.write(args.output / name, signal.numpy(), 24000, subtype="FLOAT")
@@ -438,6 +446,7 @@ def compare(args):
         second_epoch=other["epoch"] if args.ensemble else None,
         detail=args.detail,
         adapter=args.adapter.name if args.adapter else None,
+        vocos_tuning=args.vocos_tuning.name if args.vocos_tuning else None,
         device=device,
         items=items,
         acoustic_seconds=acoustic_seconds,

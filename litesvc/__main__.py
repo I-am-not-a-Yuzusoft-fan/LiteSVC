@@ -86,6 +86,7 @@ listen.add_argument(
     help="Second checkpoint with matching training statistics and harmonic strength",
 )
 listen.add_argument("--adapter", type=Path)
+listen.add_argument("--vocos-tuning", type=Path)
 listen.set_defaults(action=compare)
 
 
@@ -119,6 +120,12 @@ tune.add_argument("--seed", type=int, default=42)
 tune.add_argument("--steps", type=int, default=1000)
 tune.add_argument("--batch-size", type=int, default=6)
 tune.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+tune.add_argument("--tune-vocos", action="store_true")
+tune.add_argument(
+    "--periodicity",
+    action="store_true",
+    help="Use local autocorrelation supervision during Vocos tuning",
+)
 tune.set_defaults(action=adapt)
 args = parser.parse_args()
 try:
