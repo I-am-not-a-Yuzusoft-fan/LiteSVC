@@ -1,9 +1,35 @@
+def load_vocos(weights):
+    import hashlib
+    import torch
+
+    with weights.open("rb") as f:
+        if (
+            hashlib.file_digest(f, "sha256").hexdigest()
+            != "97ec976ad1fd67a33ab2682d29c0ac7df85234fae875aefcc5fb215681a91b2a"
+        ):
+            raise ValueError(
+                "incompatible weights: download charactr/vocos-mel-24khz pytorch_model.bin"
+            )
+    from vocos import Vocos
+    from vocos.feature_extractors import MelSpectrogramFeatures
+    from vocos.models import VocosBackbone
+    from vocos.heads import ISTFTHead
+
+    model = Vocos(
+        MelSpectrogramFeatures(),
+        VocosBackbone(input_channels=100, dim=512, intermediate_dim=1536, num_layers=8),
+        ISTFTHead(512, 1024, 256, padding="center"),
+    )
+    model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
+    model.eval()
+    return model
+
+
 def reconstruct(args):
     if not args.weights.is_file():
         raise ValueError(
             "Download charactr/vocos-mel-24khz pytorch_model.bin and set --weights"
         )
-    import hashlib
     import numpy as np
     import soundfile as sf
 
@@ -14,39 +40,19 @@ def reconstruct(args):
     y = x.mean(1)
     if len(y) < sr * 0.05 or not np.isfinite(y).all() or abs(y).max() < 1e-5:
         raise ValueError("Use non-silent audio of at least 50 ms")
-    with args.weights.open("rb") as f:
-        if (
-            hashlib.file_digest(f, "sha256").hexdigest()
-            != "97ec976ad1fd67a33ab2682d29c0ac7df85234fae875aefcc5fb215681a91b2a"
-        ):
-            raise ValueError(
-                "incompatible weights: download charactr/vocos-mel-24khz pytorch_model.bin"
-            )
     import json
     import time
 
     start = time.perf_counter()
     import torch
     import torchaudio
-    from vocos import Vocos
-    from vocos.feature_extractors import MelSpectrogramFeatures
-    from vocos.models import VocosBackbone
-    from vocos.heads import ISTFTHead
 
     if (
         args.output.suffix.lower() != ".wav"
         or args.source.resolve() == args.output.resolve()
     ):
         raise ValueError("Choose a separate WAV output")
-    model = Vocos(
-        MelSpectrogramFeatures(),
-        VocosBackbone(input_channels=100, dim=512, intermediate_dim=1536, num_layers=8),
-        ISTFTHead(512, 1024, 256, padding="center"),
-    )
-    model.load_state_dict(
-        torch.load(args.weights, map_location="cpu", weights_only=True)
-    )
-    model.eval()
+    model = load_vocos(args.weights)
     with torch.inference_mode():
         audio = torchaudio.functional.resample(torch.from_numpy(y)[None], sr, 24000)
         mel = model.feature_extractor(audio)
