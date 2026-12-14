@@ -120,3 +120,15 @@ python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outp
 ```
 
 以 XL 为主模型时，--detail 只对有声帧应用增强。根据相邻 11 帧内的有声占比调整强度，在起声和尾音处逐渐减弱。单模型和双模型均使用同一规则。
+
+### 五折预测与声码器感知修复
+
+固定 features5 的训练清单。crossfit 按原件划分 5 折，每次仅用另外 4 折计算归一化统计和训练 Wide 网络。使用固定轮数，留出的训练片段只用于生成预测。val 和 test 不进入修复训练。请使用独立输出目录，改变输入或特征配置时重新生成全部折。
+
+```sh
+python -m litesvc crossfit outputs/features5/report.json outputs/oof5 --epochs 36
+python -m litesvc adapt outputs/features5/report.json outputs/oof5 outputs/adapter5 --source ../characters/lan --weights checkpoints/pytorch_model.bin --steps 1000
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/adapt5/listen --source ../characters/lan --weights checkpoints/pytorch_model.bin --ensemble outputs/wide5/best.pt --adapter outputs/adapter5/adapter.pt
+```
+
+adapt 训练一个二维残差网络，输入为预测 Mel、时频局部对比、谐波先验和有声标记。随机片段中约 15% 采用真实 Mel 作输入以约束过度修复。Vocos 参数冻结，梯度通过其主干和波形输出层回传。损失由 Mel L1、512/1024/2048 点多分辨率 STFT 对数幅度与谱收敛误差、修正量惩罚组成。训练时裁掉片段边缘，不逐点比较相位。compare 可在修复后叠加 --detail，建议另存并与单独修复及原有输出盲听。仅加载可信本地权重。

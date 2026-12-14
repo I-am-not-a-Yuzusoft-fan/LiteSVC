@@ -85,7 +85,41 @@ listen.add_argument(
     type=Path,
     help="Second checkpoint with matching training statistics and harmonic strength",
 )
+listen.add_argument("--adapter", type=Path)
 listen.set_defaults(action=compare)
+
+
+def crossfit(args):
+    from litesvc.acoustic.adaptation import crossfit
+
+    crossfit(args)
+
+
+folds = commands.add_parser("crossfit")
+folds.add_argument("report", type=Path)
+folds.add_argument("output", type=Path)
+folds.add_argument("--seed", type=int, default=42)
+folds.add_argument("--epochs", type=int, default=36)
+folds.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+folds.set_defaults(action=crossfit)
+
+
+def adapt(args):
+    from litesvc.acoustic.adaptation import adapt
+
+    adapt(args)
+
+
+tune = commands.add_parser("adapt")
+for k in ("report", "oof", "output"):
+    tune.add_argument(k, type=Path)
+for k in ("source", "weights"):
+    tune.add_argument("--" + k, type=Path, required=True)
+tune.add_argument("--seed", type=int, default=42)
+tune.add_argument("--steps", type=int, default=1000)
+tune.add_argument("--batch-size", type=int, default=6)
+tune.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+tune.set_defaults(action=adapt)
 args = parser.parse_args()
 try:
     args.action(args)

@@ -360,6 +360,15 @@ def compare(args):
     if not rows:
         raise ValueError("No validation samples")
     args.output.mkdir(parents=True, exist_ok=True)
+    adapter = None
+    if args.adapter:
+        from .adaptation import MelAdapter
+
+        adapter = MelAdapter()
+        adapter.load_state_dict(
+            torch.load(args.adapter, weights_only=True, map_location="cpu")
+        )
+        adapter.eval().to(device)
     pairs = []
     items = []
     for i, row in enumerate(rows):
@@ -378,6 +387,12 @@ def compare(args):
         if second is not None:
             predicted = (predicted + second(inputs, mask)[0]) * 0.5
         mel = predicted.cpu() * std + mean
+        if adapter is not None:
+            with np.load(args.report.parent / row["sample"]) as data:
+                prior = harmonic_prior(torch.from_numpy(data["f0"]).float(), x[:, 769])
+            mel = adapter(
+                mel[None].to(device), prior[None].to(device), x[None, :, 769].to(device)
+            )[0].cpu()
         if args.detail:
             prior = x[:, 771:] * std if x.size(-1) > 771 else torch.zeros_like(mel)
             enhanced = enhance(mel, prior)
@@ -412,7 +427,7 @@ def compare(args):
                 raise ValueError(
                     f"Invalid {key} reconstruction for {items[i]['source']}"
                 )
-            if key == "predicted" and args.detail:
+            if key == "predicted" and (args.detail or args.adapter):
                 signal = signal / (signal.abs().max() / 0.97).clamp_min(1.0)
             name = f"{i + 1:02d}-{key}.wav"
             sf.write(args.output / name, signal.numpy(), 24000, subtype="FLOAT")
@@ -422,6 +437,7 @@ def compare(args):
         model_count=2 if args.ensemble else 1,
         second_epoch=other["epoch"] if args.ensemble else None,
         detail=args.detail,
+        adapter=args.adapter.name if args.adapter else None,
         device=device,
         items=items,
         acoustic_seconds=acoustic_seconds,
