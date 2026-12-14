@@ -80,16 +80,28 @@ class Training(unittest.TestCase):
             run["best_epoch"], min(run["curve"], key=lambda p: p["val_l1"])["epoch"]
         )
 
+    def test_xl_trains_on_partial_batch_without_dropping_frames(self):
+        run = self.train("--harmonic", "--xl", "--batch-size", "12")
+        self.assertEqual(run["config"]["batch_size"], 12)
+        self.assertGreater(run["parameters"], 12_000_000)
+        self.assertEqual(run["peak_reserved_bytes"], 0)
+        for point in run["curve"]:
+            self.assertEqual((point["train_frames"], point["val_frames"]), (154, 94))
+            self.assertTrue(np.isfinite(point["val_l1"]))
+
     @unittest.skipUnless(os.getenv("LITESVC_WEIGHTS"), "local Vocos required")
     def test_compare_reloads_best_for_validation_only(self):
-        run = self.train("--harmonic", "--wide")
+        run = self.train("--harmonic", "--xl", "--batch-size", "12")
         self.assertEqual(run["config"]["harmonic"], 0.6)
-        self.assertGreater(run["parameters"], 5_000_000)
+        self.assertGreater(run["parameters"], 12_000_000)
         sf.write(
             self.root / "2.wav",
             0.2 * np.sin(2 * np.pi * 220 * np.arange(24000) / 24000),
             24000,
         )
+        previous = self.root / "previous.pt"
+        (self.out / "best.pt").rename(previous)
+        self.train("--wide", "--harmonic")
         dest = self.root / "compare"
         subprocess.run(
             [
@@ -98,6 +110,8 @@ class Training(unittest.TestCase):
                 "litesvc",
                 "compare",
                 "--detail",
+                "--ensemble",
+                self.out / "best.pt",
                 self.report,
                 self.out / "best.pt",
                 dest,
@@ -112,6 +126,7 @@ class Training(unittest.TestCase):
         )
         result = json.loads((dest / "comparison.json").read_text())
         self.assertTrue(result["detail"])
+        self.assertEqual(result["model_count"], 2)
         self.assertEqual(result["epoch"], run["best_epoch"])
         self.assertEqual([r["source"] for r in result["items"]], ["2.wav"])
         self.assertGreater(result["seconds"], 0)

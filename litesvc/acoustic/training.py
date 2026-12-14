@@ -40,24 +40,31 @@ class Acoustic(nn.Module):
 WIDE_DILATIONS = (1, 2, 4, 8, 16, 1, 2, 4, 8, 16)
 
 
+XL_DILATIONS = (1, 2, 4, 8, 16, 32) * 2
+
+
 class WideAcoustic(nn.Module):
     """Predict spectral shape separately from frame level and harmonic contrast."""
 
-    def __init__(self, stats):
+    def __init__(self, stats, xl=False):
+        width = 512 if xl else 384
         super().__init__()
-        self.content = nn.Sequential(nn.LayerNorm(768), nn.Linear(768, 192))
-        self.controls = nn.Sequential(nn.Linear(4, 128), nn.SiLU(), nn.Linear(128, 192))
+        self.content = nn.Sequential(nn.LayerNorm(768), nn.Linear(768, width // 2))
+        self.controls = nn.Sequential(
+            nn.Linear(4, 128), nn.SiLU(), nn.Linear(128, width // 2)
+        )
         self.blocks = nn.ModuleList(
             nn.Sequential(
-                nn.Conv1d(384, 384, 3, padding=d, dilation=d),
+                nn.Conv1d(width, width, 3, padding=d, dilation=d),
                 nn.GELU(),
-                nn.Dropout(0.08),
-                nn.Conv1d(384, 384, 1),
+                nn.Dropout(0.14 if xl else 0.08),
+                nn.Conv1d(width, width, 1),
             )
-            for d in WIDE_DILATIONS
+            for d in (XL_DILATIONS if xl else WIDE_DILATIONS)
         )
-        self.norms = nn.ModuleList(nn.LayerNorm(384) for _ in self.blocks)
-        self.head = nn.Sequential(nn.LayerNorm(384), nn.Linear(384, 200))
+        self.norms = nn.ModuleList(nn.LayerNorm(width) for _ in self.blocks)
+        self.head = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, 200))
+        self.harmonics = nn.Linear(100, width, bias=False) if xl else None
         mean, std = scale(stats, "rms")
         self.register_buffer("level_mean", mean)
         self.register_buffer("level_std", std)
@@ -74,6 +81,8 @@ class WideAcoustic(nn.Module):
             ],
             -1,
         )
+        if self.harmonics is not None and x.size(-1) > 771:
+            h = h + self.harmonics(x[:, :, 771:])
         for norm, block in zip(self.norms, self.blocks):
             z = norm(h) * mask[:, :, None]
             h = h + block(z.transpose(1, 2)).transpose(1, 2) * 0.5
@@ -136,13 +145,13 @@ def sample(path, stats, n, harmonic=0.0):
     return torch.cat([content, controls], 1), normalize(mel, "mel")
 
 
-def epoch(model, samples, device, opt=None):
+def epoch(model, samples, device, opt=None, batch_size=4):
     model.train(opt is not None)
     total = 0
     frames = 0
     with torch.set_grad_enabled(opt is not None):
-        for i in range(0, len(samples), 4):
-            xs, ys = zip(*samples[i : i + 4])
+        for i in range(0, len(samples), batch_size):
+            xs, ys = zip(*samples[i : i + batch_size])
             lengths = torch.tensor([len(x) for x in xs])
             count = sum(map(len, xs))
             x = pad_sequence(xs, batch_first=True).to(device)
@@ -176,6 +185,10 @@ def train(args):
     device = args.device
     if not 0 <= args.harmonic <= 1:
         raise ValueError("Use --harmonic between 0 and 1")
+    if args.batch_size < 1:
+        raise ValueError("Batch size must be positive")
+    if args.xl:
+        args.wide = True
     if args.epochs < 1:
         raise ValueError("Use at least one epoch")
     if device == "cuda":
@@ -207,7 +220,7 @@ def train(args):
             )
     if not all(sets.values()):
         raise ValueError("Need train and val samples")
-    model = (WideAcoustic(stats) if args.wide else Acoustic()).to(device)
+    model = (WideAcoustic(stats, args.xl) if args.wide else Acoustic()).to(device)
     if args.wide and device == "cuda":
         torch.backends.cuda.matmul.allow_tf32 = True
     opt = torch.optim.AdamW(model.parameters(), lr=0.0003)
@@ -225,16 +238,21 @@ def train(args):
         config=dict(
             harmonic=args.harmonic,
             wide=args.wide,
+            xl=args.xl,
             content=768,
-            bottleneck=192 if args.wide else 128,
-            hidden=384 if args.wide else 256,
-            dilations=WIDE_DILATIONS if args.wide else [1, 2, 4, 8, 16, 32],
+            bottleneck=256 if args.xl else 192 if args.wide else 128,
+            hidden=512 if args.xl else 384 if args.wide else 256,
+            dilations=XL_DILATIONS
+            if args.xl
+            else WIDE_DILATIONS
+            if args.wide
+            else [1, 2, 4, 8, 16, 32],
             delta_weight=0.25 if args.wide else 0,
             schedule="cosine" if args.wide else "constant",
             mel=100,
             optimizer="AdamW",
             lr=0.0003,
-            batch_size=4,
+            batch_size=args.batch_size,
             epochs=args.epochs,
             loss="normalized valid-frame L1",
         ),
@@ -243,8 +261,8 @@ def train(args):
     best = float("inf")
     for step in range(1, args.epochs + 1):
         rng.shuffle(sets["train"])
-        train_loss, n = epoch(model, sets["train"], device, opt)
-        val_loss, v = epoch(model, sets["val"], device)
+        train_loss, n = epoch(model, sets["train"], device, opt, args.batch_size)
+        val_loss, v = epoch(model, sets["val"], device, batch_size=args.batch_size)
         run["curve"].append(
             dict(
                 epoch=step,
@@ -267,11 +285,15 @@ def train(args):
                     epoch=step,
                     harmonic=args.harmonic,
                     wide=args.wide,
+                    xl=args.xl,
                 ),
                 args.output / "best.pt",
             )
         run.update(
             seconds=time.perf_counter() - start,
+            peak_reserved_bytes=torch.cuda.max_memory_reserved()
+            if device == "cuda"
+            else 0,
             peak_cuda_bytes=torch.cuda.max_memory_allocated()
             if device == "cuda"
             else 0,
@@ -296,6 +318,18 @@ def enhance(mel, prior):
     return sharp + (mel.logsumexp(-1, keepdim=True) - sharp.logsumexp(-1, keepdim=True))
 
 
+def load_acoustic(path, device):
+    state = torch.load(path, weights_only=True, map_location="cpu")
+    model = (
+        WideAcoustic(state["stats"], state.get("xl", False))
+        if state.get("wide")
+        else Acoustic()
+    )
+    model.load_state_dict(state["model"])
+    model.eval().to(device)
+    return model, state
+
+
 @torch.inference_mode()
 def compare(args):
     import soundfile as sf
@@ -309,10 +343,16 @@ def compare(args):
     else:
         torch.set_num_threads(2)
     start = time.perf_counter()
-    state = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
-    model = WideAcoustic(state["stats"]) if state.get("wide") else Acoustic()
-    model.load_state_dict(state["model"])
-    model.eval().to(device)
+    model, state = load_acoustic(args.checkpoint, device)
+    second = None
+    if args.ensemble:
+        second, other = load_acoustic(args.ensemble, device)
+        if other["stats"] != state["stats"] or other.get("harmonic", 0) != state.get(
+            "harmonic", 0
+        ):
+            raise ValueError(
+                "Ensemble needs matching normalization statistics and harmonic strength"
+            )
     stats = state["stats"]
     mean, std = scale(stats, "mel")
     report = json.loads(args.report.read_text(encoding="utf8"))
@@ -332,14 +372,28 @@ def compare(args):
         x, target = sample(
             args.report.parent / row["sample"], stats, n, state.get("harmonic", False)
         )
-        predicted = model(x[None].to(device), torch.ones(1, n, device=device))[0].cpu()
-        mel = predicted * std + mean
+        inputs = x[None].to(device)
+        mask = torch.ones(1, n, device=device)
+        predicted = model(inputs, mask)[0]
+        if second is not None:
+            predicted = (predicted + second(inputs, mask)[0]) * 0.5
+        mel = predicted.cpu() * std + mean
         if args.detail:
             prior = x[:, 771:] * std if x.size(-1) > 771 else torch.zeros_like(mel)
-            mel = enhance(mel, prior)
+            enhanced = enhance(mel, prior)
+            if state.get("xl"):
+                # Ramp in only after a sustained voiced onset; taper before release.
+                voiced = x[:, 769]
+                occupancy = torch.nn.functional.avg_pool1d(
+                    voiced[None, None], 11, 1, 5
+                )[0, 0]
+                weight = voiced * ((occupancy - 0.55) / 0.45).clamp(0, 1)
+                mel = torch.lerp(mel, enhanced, weight[:, None])
+            else:
+                mel = enhanced
         pairs.append((original, target * std + mean, mel))
         items.append(dict(source=row["source"], start=row["start"], end=row["end"]))
-    del model
+    del model, second
     acoustic_seconds = time.perf_counter() - start
     vocoder = load_vocos(args.weights).to(device)
     for i, (original, real, pred) in enumerate(pairs):
@@ -365,6 +419,8 @@ def compare(args):
             items[i][key] = name
     result = dict(
         epoch=state["epoch"],
+        model_count=2 if args.ensemble else 1,
+        second_epoch=other["epoch"] if args.ensemble else None,
         detail=args.detail,
         device=device,
         items=items,

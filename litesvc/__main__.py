@@ -55,6 +55,12 @@ fit.add_argument(
     action="store_true",
     help="Use the larger energy-conditioned acoustic network",
 )
+fit.add_argument(
+    "--xl",
+    action="store_true",
+    help="512-channel acoustic network with harmonic conditioning",
+)
+fit.add_argument("--batch-size", type=int, default=4)
 fit.set_defaults(action=train)
 
 
@@ -73,6 +79,11 @@ listen.add_argument("--weights", type=Path, required=True)
 listen.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
 listen.add_argument(
     "--detail", action="store_true", help="Enhance local Mel contrast before decoding"
+)
+listen.add_argument(
+    "--ensemble",
+    type=Path,
+    help="Second checkpoint with matching training statistics and harmonic strength",
 )
 listen.set_defaults(action=compare)
 args = parser.parse_args()

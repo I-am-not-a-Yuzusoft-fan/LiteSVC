@@ -98,3 +98,25 @@ python -m litesvc compare outputs/features5/report.json outputs/wide5/best.pt ou
 `--wide` 使用 192 维内容瓶颈、384 隐藏通道和 10 层残差膨胀卷积。按帧分开建模对数能量和频谱形状。启用谐波时，每个频带的增益由网络随时间调整。训练目标在有效帧 L1 上加相邻时间帧和相邻频带的一阶差分误差，各自权重为 0.25。学习率按余弦从 0.0003 降至 0.00002。曲线和选优仍使用有效帧 L1，便于和小模型比较。compare 自动读取检查点中的模型类型，未标记的旧检查点使用原版。
 
 在 compare 命令末尾添加 `--detail` 可生成另一组预测音频。建议改用独立目录 outputs/wide5-detail/listen，保留未经增强的版本。增强在解码前适度提升谐波和局部时频对比度，保持每帧 Mel 幅度之和，并将预测 WAV 的峰值限制在 0.97 以内。增强可能加重齿音或尾音，复听时应同时比较两版。
+
+### XL 声学模型
+
+使用与大模型相同的 111 条训练对白及 8 条独立验证对白。保留原有输出目录，以下命令另存 XL 检查点和两种解码结果。
+
+```sh
+python -m litesvc train outputs/features5/report.json outputs/xl5 --xl --batch-size 12 --epochs 100 --seed 42 --harmonic 0.6
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/xl5/listen --source ../characters/lan --weights checkpoints/pytorch_model.bin
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/xl-gate/listen --source ../characters/lan --weights checkpoints/pytorch_model.bin --detail
+```
+
+`--xl` 启用 256 维内容瓶颈、512 隐藏通道和 12 层残差卷积，膨胀率按 1、2、4、8、16、32 循环两次。启用谐波预测时，网络在残差块之前也接收逐频带的谐波信息。训练时使用 0.14 的 dropout。重载时自动识别网络类型。
+
+`--batch-size` 默认是 4，最后一个不足整批的批次仍参与计算。显存占用会随批内最长片段变化。训练报告的 peak_cuda_bytes 为 PyTorch 张量分配峰值，peak_reserved_bytes 为缓存分配器保留峰值，两者不能相加。显存不足时先降低批次大小。
+
+对同一训练子集和谐波强度训练出的两份模型，可在 compare 加 `--ensemble` 指定第二个检查点。两个网络使用同一份输入，对预测的归一化 Mel 等权平均，再执行可选的细节增强和一次声码器解码。归一化统计或谐波强度不匹配时命令会拒绝组合。
+
+```sh
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/xl-mix-gate/listen --ensemble outputs/wide5/best.pt --source ../characters/lan --weights checkpoints/pytorch_model.bin --detail
+```
+
+以 XL 为主模型时，--detail 只对有声帧应用增强。根据相邻 11 帧内的有声占比调整强度，在起声和尾音处逐渐减弱。单模型和双模型均使用同一规则。
