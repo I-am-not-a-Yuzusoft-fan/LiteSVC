@@ -195,7 +195,15 @@ class Adaptation(unittest.TestCase):
         self.assertGreater(y.std(), 1e-5)
         self.assertFalse(np.array_equal(x, y))
 
-        for mode in ("flow", "joint", "gan"):
+        import torch
+
+        for row in json.loads(self.report.read_text())["items"]:
+            torch.save(
+                dict(digest=row["audio_sha256"], layers=torch.zeros(50, 3, 768)),
+                self.root / (row["sample"] + ".pt"),
+            )
+        for mode in ("flow", "joint", "gan", "transient"):
+            extra = ["--intermediate", self.root] if mode == "transient" else []
             with self.subTest(mode=mode):
                 refiner = self.root / mode
                 self.cli(
@@ -203,6 +211,7 @@ class Adaptation(unittest.TestCase):
                     refiner,
                     "--mode",
                     mode,
+                    *extra,
                     "--adapter",
                     out / "adapter.pt",
                     "--weights",
@@ -235,11 +244,14 @@ class Adaptation(unittest.TestCase):
                         "cpu",
                         "--refiner",
                         refiner,
+                        *extra,
+                        *(["--excitation"] if mode == "transient" else []),
                     ],
                     check=True,
                 )
                 logged = json.loads((dest / "comparison.json").read_text())
                 self.assertEqual(logged["refiner"], mode)
+                self.assertEqual(logged["excitation"], mode == "transient")
                 signal, sr = sf.read(dest / logged["items"][0]["predicted"])
                 self.assertTrue(np.isfinite(signal).all())
                 self.assertAlmostEqual(len(signal) / sr, 1, delta=0.012)

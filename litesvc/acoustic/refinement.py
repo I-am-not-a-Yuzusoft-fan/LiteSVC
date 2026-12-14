@@ -96,6 +96,10 @@ def refine(args):
     device = args.device
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
+    if args.mode == "transient":
+        from .transients import train
+
+        return train(args, rng, start)
     samples = [(*s, periodicity(s[-1], len(s[0]))) for s in examples(args)]
     args.output.mkdir(parents=True, exist_ok=True)
     if args.mode != "flow":

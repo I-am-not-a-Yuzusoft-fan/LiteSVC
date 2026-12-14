@@ -378,6 +378,16 @@ def compare(args):
                 )
             )
             flow.eval()
+        elif mode == "transient":
+            from .transients import Transient, conditions
+
+            transient = Transient()
+            transient.load_state_dict(
+                torch.load(
+                    args.refiner / "transient.pt", weights_only=True, map_location="cpu"
+                )
+            )
+            transient.eval().to(device)
         elif mode in ("gan", "joint"):
             args.adapter = args.refiner / "adapter.pt"
             if mode == "joint":
@@ -417,13 +427,22 @@ def compare(args):
         if second is not None:
             predicted = (predicted + second(inputs, mask)[0]) * 0.5
         mel = predicted.cpu() * std + mean
-        if adapter is not None or flow is not None:
+        if adapter is not None or flow is not None or mode == "transient":
             with np.load(args.report.parent / row["sample"]) as data:
                 prior = harmonic_prior(torch.from_numpy(data["f0"]).float(), x[:, 769])
             voiced = x[:, 769]
             if mode:
                 confidence = periodicity(original, n)
-            if flow is not None:
+            if mode == "transient":
+                features = (
+                    mel,
+                    prior,
+                    voiced,
+                    confidence,
+                    *conditions(original, row, args.intermediate),
+                )
+                mel = transient(*(t[None].to(device) for t in features))[0].cpu()
+            elif flow is not None:
                 mel = flow.solve(
                     mel[None].to(device),
                     prior[None].to(device),
@@ -454,6 +473,10 @@ def compare(args):
                 mel = torch.lerp(mel, enhanced, weight[:, None])
             else:
                 mel = enhanced
+        if args.excitation:
+            from .transients import excitation
+
+            mel = excitation(mel, original, x[:, 769])
         pairs.append((original, target * std + mean, mel))
         items.append(dict(source=row["source"], start=row["start"], end=row["end"]))
     del model, second
@@ -482,7 +505,11 @@ def compare(args):
                     f"Invalid {key} reconstruction for {items[i]['source']}"
                 )
             if key == "predicted" and (
-                args.detail or args.adapter or args.vocos_tuning or mode
+                args.detail
+                or args.excitation
+                or args.adapter
+                or args.vocos_tuning
+                or mode
             ):
                 signal = signal / (signal.abs().max() / 0.97).clamp_min(1.0)
             name = f"{i + 1:02d}-{key}.wav"
@@ -495,6 +522,7 @@ def compare(args):
         model_count=2 if args.ensemble else 1,
         second_epoch=other["epoch"] if args.ensemble else None,
         detail=args.detail,
+        excitation=args.excitation,
         adapter=args.adapter.name if args.adapter else None,
         vocos_tuning=args.vocos_tuning.name if args.vocos_tuning else None,
         device=device,

@@ -87,6 +87,11 @@ listen.add_argument(
 )
 listen.add_argument("--adapter", type=Path)
 listen.add_argument("--vocos-tuning", type=Path)
+listen.add_argument(
+    "--excitation",
+    action="store_true",
+    help="Use source harmonic detail at original pitch",
+)
 listen.add_argument("--refiner", type=Path, help="Output directory of refine")
 listen.add_argument("--flow-noise", type=float, default=0.35)
 listen.add_argument(
@@ -148,12 +153,28 @@ for k in ("report", "oof", "output"):
 ref.add_argument("--source", type=Path, required=True)
 ref.add_argument("--adapter", type=Path)
 ref.add_argument("--weights", type=Path)
-ref.add_argument("--mode", choices=["flow", "joint", "gan"], required=True)
+ref.add_argument("--mode", choices=["flow", "joint", "gan", "transient"], required=True)
 ref.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
 ref.add_argument("--steps", type=int, default=1500)
 ref.add_argument("--batch-size", type=int, default=6)
 ref.add_argument("--seed", type=int, default=42)
+ref.add_argument("--intermediate", type=Path)
+listen.add_argument("--intermediate", type=Path)
 ref.set_defaults(action=refine)
+
+
+def intermediate(args):
+    from litesvc.acoustic.transients import extract
+
+    extract(args)
+
+
+mid = commands.add_parser("intermediate")
+mid.add_argument("report", type=Path)
+mid.add_argument("output", type=Path)
+mid.add_argument("--source", type=Path, required=True)
+mid.add_argument("--whisper", type=Path, default=Path("checkpoints/small.pt"))
+mid.set_defaults(action=intermediate)
 args = parser.parse_args()
 try:
     args.action(args)

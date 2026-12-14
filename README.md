@@ -161,3 +161,15 @@ python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outp
 - 5 号将 --refiner 改为 outputs/ref-flow。条件流模型从高斯噪声学习真实 Mel 与交叉预测之差，推理使用 12 步欧拉法，--flow-noise 控制初始噪声标准差，默认 0.35。0 是确定性对照。比较不同设置时同步更换输出目录。
 - 6 号 joint 同时微调 Mel 修复网络和 Vocos 输入卷积及前两个块，加入幅度加权的相邻帧相位增量损失。声学预测器保持冻结。
 - 7 号使用 outputs/ref-gan。训练 Mel 修复网络和局部时频判别器，Vocos 保持冻结。joint 和 gan 都用连续周期性、波形多分辨率频谱和自相关监督。不同模式一次改变多个因素，指标只比较整体方案。
+
+### 原调重建的起音与谐波实验
+
+```sh
+python -m litesvc intermediate outputs/features5/report.json outputs/intermediate --source ../characters/lan
+python -m litesvc refine outputs/features5/report.json outputs/oof5 outputs/ref-transient --source ../characters/lan --mode transient --intermediate outputs/intermediate --steps 2500 --batch-size 8
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/excitation/listen --ensemble outputs/wide5/best.pt --source ../characters/lan --weights checkpoints/pytorch_model.bin --refiner outputs/ref-transient --intermediate outputs/intermediate --excitation
+```
+
+intermediate 缓存 Whisper Small 第 3、6、9 层，按音频摘要核对。transient 只用训练集的折外预测学习 Mel 残差。输入还包括每 128 个采样点提取的 12 个频带的相对能量和变化量，低频分支额外输入谐波先验。推理使用原版 Vocos。移除 --excitation 并另选输出目录，可以单独评估修复网络。
+
+--excitation 从源波形提取去除平滑频谱包络后的谐波细节，按浊音掩码调整预测 Mel。只用于保留输入音高的重建，不能直接用于移调。输入可能携带原说话人的音色，同人重建结果不能代表跨说话人转换质量。
