@@ -1,6 +1,6 @@
 # LiteSVC
 
-[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) · 用日语对白训练轻量级歌声转换模型。已支持对白审计和划分，未验证真实歌声。
+[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) · 用日语对白训练轻量级歌声转换模型。已支持对白审计、划分和真实 Mel 重建，未验证真实歌声。
 
 ## PR 集成
 
@@ -38,13 +38,16 @@ python ci/check.py acoustic
 
 ## 本地对白处理
 
-在仓库根目录运行。只做审计时安装 requirements/data.txt 即可。
+在仓库根目录运行。只做审计时安装 requirements/data.txt 即可。重建使用 [Vocos 24 kHz](https://huggingface.co/charactr/vocos-mel-24khz) 的 pytorch_model.bin，放在 checkpoints 下。程序校验权重 SHA-256。
 
 ```sh
 python -m litesvc audit ../characters/lan outputs/lan
 python -m litesvc review outputs/lan
+python -m litesvc reconstruct ../characters/lan/aid_000001.ogg outputs/lan-001.wav --weights checkpoints/pytorch_model.bin
 ```
 
 有声片段总时长不足 1 秒或有效时长不足 0.5 秒时统一标为 `short`。只有解码后所有声道采样值全为零才标为 `silent`。两类均可复听。
 
 每次审计请使用独立输出目录。audit.json 按相对路径记录指标，source.json 记录本机原件目录。review 将可解码的异常原件复制到 listen/原因/，损坏文件见 audit.json。复核时在 review 命令末尾追加 `--keep 相对路径`、`--exclude 相对路径` 或 `--slice 相对路径`。每次重跑需提供全部决定，未处理异常留在 review。切片以原始采样点区间 [start, end) 写入 manifest.json，保留原件。停顿至少 200 ms，片段至少 1 秒。首层子目录视为章节，平铺文件使用解码摘要分组。按组近似 8/1/1 分配，有效时长按 20 ms 帧统计。
+
+重建在 CPU 上运行，输出同名 JSON 记录 Mel 参数、耗时和进程 CPU 时间。设置环境变量 LITESVC_WEIGHTS 指向本地权重即可在 acoustic 检查中执行真实重建测试。

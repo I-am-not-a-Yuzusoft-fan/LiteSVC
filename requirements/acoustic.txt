@@ -1,2 +1,5 @@
---index-url https://download.pytorch.org/whl/cpu
+--extra-index-url https://download.pytorch.org/whl/cpu
+-r data.txt
 torch==2.6.0+cpu
+torchaudio==2.6.0+cpu
+vocos==0.1.0

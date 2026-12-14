@@ -1,3 +1,4 @@
+from litesvc.acoustic.reconstruct import reconstruct
 import argparse
 from litesvc.data import dialogue
 from pathlib import Path
@@ -14,6 +15,11 @@ for name in ("slice", "exclude", "keep"):
     review.add_argument("--" + name, action="append", default=[])
 review.set_defaults(action=dialogue.review)
 
+rebuild = commands.add_parser("reconstruct")
+rebuild.add_argument("source", type=Path)
+rebuild.add_argument("output", type=Path)
+rebuild.add_argument("--weights", type=Path, required=True)
+rebuild.set_defaults(action=reconstruct)
 args = parser.parse_args()
 try:
     args.action(args)
