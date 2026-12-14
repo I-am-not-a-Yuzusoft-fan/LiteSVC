@@ -1,3 +1,4 @@
+from litesvc.acoustic.features import features
 from litesvc.acoustic.reconstruct import reconstruct
 import argparse
 from litesvc.data import dialogue
@@ -20,6 +21,13 @@ rebuild.add_argument("source", type=Path)
 rebuild.add_argument("output", type=Path)
 rebuild.add_argument("--weights", type=Path, required=True)
 rebuild.set_defaults(action=reconstruct)
+extract = commands.add_parser("features")
+extract.add_argument("manifest", type=Path)
+extract.add_argument("output", type=Path)
+extract.add_argument("--until", choices=["mel", "pitch", "content"], default="content")
+extract.add_argument("--models", type=Path, default=Path("checkpoints"))
+extract.add_argument("--threshold", type=float, default=0.03)
+extract.set_defaults(action=features)
 args = parser.parse_args()
 try:
     args.action(args)

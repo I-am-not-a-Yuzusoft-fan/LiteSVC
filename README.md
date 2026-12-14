@@ -51,3 +51,19 @@ python -m litesvc reconstruct ../characters/lan/aid_000001.ogg outputs/lan-001.w
 每次审计请使用独立输出目录。audit.json 按相对路径记录指标，source.json 记录本机原件目录。review 将可解码的异常原件复制到 listen/原因/，损坏文件见 audit.json。复核时在 review 命令末尾追加 `--keep 相对路径`、`--exclude 相对路径` 或 `--slice 相对路径`。每次重跑需提供全部决定，未处理异常留在 review。切片以原始采样点区间 [start, end) 写入 manifest.json，保留原件。停顿至少 200 ms，片段至少 1 秒。首层子目录视为章节，平铺文件使用解码摘要分组。按组近似 8/1/1 分配，有效时长按 20 ms 帧统计。
 
 重建在 CPU 上运行，输出同名 JSON 记录 Mel 参数、耗时和进程 CPU 时间。设置环境变量 LITESVC_WEIGHTS 指向本地权重即可在 acoustic 检查中执行真实重建测试。
+
+## 离线生成训练样本（#4）
+
+安装 requirements/acoustic.txt。将多语言 [Whisper Small](https://openaipublic.azureedge.net/main/whisper/models/9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt) 和 [RMVPE ONNX](https://huggingface.co/lj1995/VoiceConversionWebUI/blob/main/rmvpe.onnx) 分别保存为 checkpoints/small.pt、checkpoints/rmvpe.onnx。首次计算会核对 SHA-256。CPU 环境也可用，已有匹配的 CUDA 版 torch 和 torchaudio 时可保留。模型不会自动下载。
+
+固定 review 生成的 manifest.json 和同目录 source.json。可以复制清单并只保留选定的 items，保留原有 split 和采样点区间。review 项不参与提取。
+
+```sh
+python -m litesvc features outputs/lan/manifest.json outputs/features --models checkpoints
+```
+
+- 默认依次运行 Mel 与 RMS、RMVPE、冻结的 Whisper Small。可用 `--until mel` 或 `--until pitch` 提前停止。RMVPE 在 CPU 执行，Whisper 有 CUDA 时使用 GPU。两者均读 16 kHz 单声道。
+- report.json 的 items 记录来源、时长、帧数、错误和缓存原因。按 sample 读取 NPZ，第一维均为有效帧。time 单位为秒，从切片起点每 256/24000 秒取一帧，排除填充。mel 为 100 维 Vocos 对数幅度 Mel，rms 为线性能量幅值，f0 单位为 Hz，无声帧为 0，voiced 为布尔值。音高取最近帧，768 维 content 按时间线性插值。
+- stats 仅使用 train 的有效帧，按维度记录 Mel 和 RMS 的均值、总体标准差及计数。log_f0 仅统计有声帧的自然对数，无有声帧时省略。stages 记录分阶段耗时、设备和 PyTorch 峰值显存字节数。
+- 使用同一输出目录重跑。命中缓存时无需加载模型。切片音频改变会重算该样本，调整 `--threshold`（默认 0.03）只更新音高和有声标记。切换清单后以当前报告为准，目录可能保留旧样本。
+- 运行声学测试时设置环境变量 LITESVC_MODELS 指向上述权重目录以启用真实模型测试。CI 默认仅执行无需权重的用例。
