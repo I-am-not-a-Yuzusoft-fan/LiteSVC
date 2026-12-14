@@ -28,6 +28,37 @@ extract.add_argument("--until", choices=["mel", "pitch", "content"], default="co
 extract.add_argument("--models", type=Path, default=Path("checkpoints"))
 extract.add_argument("--threshold", type=float, default=0.03)
 extract.set_defaults(action=features)
+
+
+def train(args):
+    from litesvc.acoustic.training import train
+
+    train(args)
+
+
+fit = commands.add_parser("train")
+fit.add_argument("report", type=Path)
+fit.add_argument("output", type=Path)
+fit.add_argument("--epochs", type=int, default=50)
+fit.add_argument("--seed", type=int, default=42)
+fit.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+fit.set_defaults(action=train)
+
+
+def compare(args):
+    from litesvc.acoustic.training import compare
+
+    compare(args)
+
+
+listen = commands.add_parser("compare")
+listen.add_argument("report", type=Path)
+listen.add_argument("checkpoint", type=Path)
+listen.add_argument("output", type=Path)
+listen.add_argument("--source", type=Path, required=True)
+listen.add_argument("--weights", type=Path, required=True)
+listen.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+listen.set_defaults(action=compare)
 args = parser.parse_args()
 try:
     args.action(args)

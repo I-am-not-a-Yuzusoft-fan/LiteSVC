@@ -67,3 +67,17 @@ python -m litesvc features outputs/lan/manifest.json outputs/features --models c
 - stats 仅使用 train 的有效帧，按维度记录 Mel 和 RMS 的均值、总体标准差及计数。log_f0 仅统计有声帧的自然对数，无有声帧时省略。stages 记录分阶段耗时、设备和 PyTorch 峰值显存字节数。
 - 使用同一输出目录重跑。命中缓存时无需加载模型。切片音频改变会重算该样本，调整 `--threshold`（默认 0.03）只更新音高和有声标记。切换清单后以当前报告为准，目录可能保留旧样本。
 - 运行声学测试时设置环境变量 LITESVC_MODELS 指向上述权重目录以启用真实模型测试。CI 默认仅执行无需权重的用例。
+
+## 训练和验证集复听（#5）
+
+先从已复听、无异常的 train 中选取 5～10 分钟，另取固定的 val，沿用原清单的采样点区间和分组。将子清单放在 source.json 旁，单独提取特征以确保统计量来自本次训练子集。首轮使用种子 42 和 Python 3.11 的 random.Random(42).shuffle 对原 items 排序，按顺序累积 train 到有效声音至少 300 秒，另取前 8 条 val。
+
+```sh
+python -m litesvc features outputs/lan/train5.json outputs/features5
+python -m litesvc train outputs/features5/report.json outputs/run5 --epochs 60 --seed 42 --device cuda
+python -m litesvc compare outputs/features5/report.json outputs/run5/best.pt outputs/run5/listen --source ../characters/lan --weights checkpoints/pytorch_model.bin --device cuda
+```
+
+train 和 compare 也支持 `--device cpu`。每次实验使用独立目录。训练只读取缓存，采用 128 维内容瓶颈、256 通道和 6 层残差膨胀卷积，输出 100 维归一化 Mel。AdamW 学习率 0.0003，每批 4 条，梯度范数上限 1。每轮按有效帧数加权统计 L1，验证集损失最低时更新 best.pt。training.json 记录曲线、参数量和资源占用。
+
+compare 使用同一特征报告、原件根目录和可信的本机检查点，重载模型后依次导出 original、real 和 predicted 三种 24 kHz WAV。comparison.json 对应原件和采样点区间，记录所选轮次、耗时及 PyTorch 峰值显存。声学阶段计时包含重载和读取样本，总时间还包含声码器和写盘。复听时先对比原声与真实 Mel 重建，再用预测结果判断声学模型带来的差异。
