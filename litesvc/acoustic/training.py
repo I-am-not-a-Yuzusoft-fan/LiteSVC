@@ -360,6 +360,36 @@ def compare(args):
     if not rows:
         raise ValueError("No validation samples")
     args.output.mkdir(parents=True, exist_ok=True)
+    flow = None
+    mode = None
+    if args.refiner:
+        from .refinement import Flow, periodicity
+
+        if args.adapter or args.vocos_tuning:
+            raise ValueError("--refiner loads its own adapter and vocoder changes")
+        mode = json.loads((args.refiner / "training.json").read_text())["mode"]
+        if mode == "flow":
+            if not 0 <= args.flow_noise <= 1:
+                raise ValueError("Use --flow-noise from 0 to 1")
+            flow = Flow().to(device)
+            flow.load_state_dict(
+                torch.load(
+                    args.refiner / "flow.pt", map_location="cpu", weights_only=True
+                )
+            )
+            flow.eval()
+        elif mode in ("gan", "joint"):
+            args.adapter = args.refiner / "adapter.pt"
+            if mode == "joint":
+                args.vocos_tuning = args.refiner / "vocos.pt"
+        else:
+            raise ValueError("Unknown refiner")
+    if args.continuous:
+        if not args.adapter or args.refiner:
+            raise ValueError("--continuous needs --adapter without --refiner")
+        from .refinement import periodicity
+
+        mode = "continuous"
     adapter = None
     if args.adapter:
         from .adaptation import MelAdapter
@@ -387,12 +417,30 @@ def compare(args):
         if second is not None:
             predicted = (predicted + second(inputs, mask)[0]) * 0.5
         mel = predicted.cpu() * std + mean
-        if adapter is not None:
+        if adapter is not None or flow is not None:
             with np.load(args.report.parent / row["sample"]) as data:
                 prior = harmonic_prior(torch.from_numpy(data["f0"]).float(), x[:, 769])
-            mel = adapter(
-                mel[None].to(device), prior[None].to(device), x[None, :, 769].to(device)
-            )[0].cpu()
+            voiced = x[:, 769]
+            if mode:
+                confidence = periodicity(original, n)
+            if flow is not None:
+                mel = flow.solve(
+                    mel[None].to(device),
+                    prior[None].to(device),
+                    voiced[None].to(device),
+                    confidence[None].to(device),
+                    int(digest[:8], 16),
+                    args.flow_noise,
+                )[0].cpu()
+            else:
+                if mode:
+                    voiced = voiced * (0.4 + 0.6 * confidence)
+                    prior = prior * voiced[:, None]
+                mel = adapter(
+                    mel[None].to(device),
+                    prior[None].to(device),
+                    voiced[None].to(device),
+                )[0].cpu()
         if args.detail:
             prior = x[:, 771:] * std if x.size(-1) > 771 else torch.zeros_like(mel)
             enhanced = enhance(mel, prior)
@@ -434,7 +482,7 @@ def compare(args):
                     f"Invalid {key} reconstruction for {items[i]['source']}"
                 )
             if key == "predicted" and (
-                args.detail or args.adapter or args.vocos_tuning
+                args.detail or args.adapter or args.vocos_tuning or mode
             ):
                 signal = signal / (signal.abs().max() / 0.97).clamp_min(1.0)
             name = f"{i + 1:02d}-{key}.wav"
@@ -442,6 +490,8 @@ def compare(args):
             items[i][key] = name
     result = dict(
         epoch=state["epoch"],
+        refiner=mode,
+        flow_noise=args.flow_noise if flow is not None else None,
         model_count=2 if args.ensemble else 1,
         second_epoch=other["epoch"] if args.ensemble else None,
         detail=args.detail,

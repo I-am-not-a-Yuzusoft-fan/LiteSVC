@@ -145,3 +145,19 @@ python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outp
 每批随机选取训练片段，约 30% 使用真实 Mel，其余使用五折预测。原始 Vocos 在真实 Mel 上的隐藏特征提供约束。基础版本使用多分辨率频谱损失和隐藏特征损失。额外开启 --periodicity 会约束 1024 点窗内的归一化自相关及其相邻帧变化，同时加大真实 Mel 特征约束。比较两组实验时请分开保存。compare 对 real 和 predicted 使用同一版声码器。省略 --vocos-tuning 即可恢复原版。
 
 复现之前的三种输入时保持 --ensemble 不变。1 号仅用 --detail，2 号仅用 --adapter，3 号同时用两者。训练阶段声码器看到的是未经这些后处理的五折预测。
+
+### 补充实验：连续周期性、残差流、联合微调与对抗训练
+
+使用相同的交叉预测和原有 111 条训练对白。三组训练分别保存到独立目录。
+
+```sh
+python -m litesvc refine outputs/features5/report.json outputs/oof5 outputs/ref-flow --mode flow --source ../characters/lan --steps 2500
+python -m litesvc refine outputs/features5/report.json outputs/oof5 outputs/ref-joint --mode joint --source ../characters/lan --adapter outputs/adapter5/adapter.pt --weights checkpoints/pytorch_model.bin --steps 1200
+python -m litesvc refine outputs/features5/report.json outputs/oof5 outputs/ref-gan --mode gan --source ../characters/lan --adapter outputs/adapter5/adapter.pt --weights checkpoints/pytorch_model.bin --steps 1200
+python -m litesvc compare outputs/features5/report.json outputs/xl5/best.pt outputs/new-joint/listen --ensemble outputs/wide5/best.pt --weights checkpoints/pytorch_model.bin --source ../characters/lan --refiner outputs/ref-joint
+```
+
+- 保留 1、2、3 号双模型输入的旧对照。4 号在 2 号的 compare 命令中追加 --continuous。它使用源音频短时自相关峰值控制谐波先验，每帧一个连续数值。该特征在转换新声音时也需要从输入提取。
+- 5 号将 --refiner 改为 outputs/ref-flow。条件流模型从高斯噪声学习真实 Mel 与交叉预测之差，推理使用 12 步欧拉法，--flow-noise 控制初始噪声标准差，默认 0.35。0 是确定性对照。比较不同设置时同步更换输出目录。
+- 6 号 joint 同时微调 Mel 修复网络和 Vocos 输入卷积及前两个块，加入幅度加权的相邻帧相位增量损失。声学预测器保持冻结。
+- 7 号使用 outputs/ref-gan。训练 Mel 修复网络和局部时频判别器，Vocos 保持冻结。joint 和 gan 都用连续周期性、波形多分辨率频谱和自相关监督。不同模式一次改变多个因素，指标只比较整体方案。

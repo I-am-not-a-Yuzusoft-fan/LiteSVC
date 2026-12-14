@@ -194,3 +194,53 @@ class Adaptation(unittest.TestCase):
         self.assertTrue(np.isfinite(y).all())
         self.assertGreater(y.std(), 1e-5)
         self.assertFalse(np.array_equal(x, y))
+
+        for mode in ("flow", "joint", "gan"):
+            with self.subTest(mode=mode):
+                refiner = self.root / mode
+                self.cli(
+                    "refine",
+                    refiner,
+                    "--mode",
+                    mode,
+                    "--adapter",
+                    out / "adapter.pt",
+                    "--weights",
+                    os.environ["LITESVC_WEIGHTS"],
+                    "--source",
+                    self.root,
+                    "--steps",
+                    "2",
+                    "--batch-size",
+                    "2",
+                )
+                self.assertEqual(
+                    json.loads((refiner / "training.json").read_text())["samples"], 5
+                )
+                dest = self.root / (mode + "-audio")
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "litesvc",
+                        "compare",
+                        self.report,
+                        run / "best.pt",
+                        dest,
+                        "--source",
+                        self.root,
+                        "--weights",
+                        os.environ["LITESVC_WEIGHTS"],
+                        "--device",
+                        "cpu",
+                        "--refiner",
+                        refiner,
+                    ],
+                    check=True,
+                )
+                logged = json.loads((dest / "comparison.json").read_text())
+                self.assertEqual(logged["refiner"], mode)
+                signal, sr = sf.read(dest / logged["items"][0]["predicted"])
+                self.assertTrue(np.isfinite(signal).all())
+                self.assertAlmostEqual(len(signal) / sr, 1, delta=0.012)
+                self.assertGreater(signal.std(), 1e-5)

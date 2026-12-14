@@ -87,6 +87,13 @@ listen.add_argument(
 )
 listen.add_argument("--adapter", type=Path)
 listen.add_argument("--vocos-tuning", type=Path)
+listen.add_argument("--refiner", type=Path, help="Output directory of refine")
+listen.add_argument("--flow-noise", type=float, default=0.35)
+listen.add_argument(
+    "--continuous",
+    action="store_true",
+    help="Apply continuous voicing to the original adapter",
+)
 listen.set_defaults(action=compare)
 
 
@@ -127,6 +134,26 @@ tune.add_argument(
     help="Use local autocorrelation supervision during Vocos tuning",
 )
 tune.set_defaults(action=adapt)
+
+
+def refine(args):
+    from litesvc.acoustic.refinement import refine
+
+    refine(args)
+
+
+ref = commands.add_parser("refine")
+for k in ("report", "oof", "output"):
+    ref.add_argument(k, type=Path)
+ref.add_argument("--source", type=Path, required=True)
+ref.add_argument("--adapter", type=Path)
+ref.add_argument("--weights", type=Path)
+ref.add_argument("--mode", choices=["flow", "joint", "gan"], required=True)
+ref.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+ref.add_argument("--steps", type=int, default=1500)
+ref.add_argument("--batch-size", type=int, default=6)
+ref.add_argument("--seed", type=int, default=42)
+ref.set_defaults(action=refine)
 args = parser.parse_args()
 try:
     args.action(args)
