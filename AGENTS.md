@@ -1,0 +1,33 @@
+# LiteSVC 协作指南
+
+## 开始任务
+
+- 阅读 README.md、项目规格 #1 和目标 Issue 的验收条件。先检查工作区，保留用户已有改动。
+- 从最新 origin/main 创建 issue-编号-主题 分支。每个功能 PR 只关联一个任务，依赖前一个 PR 时先等它合并。
+- 沿用 python -m litesvc 公开入口。模块代码、unittest 测试和依赖分别放在 litesvc/模块名、tests/模块名、requirements/模块名.txt。通过公开接口逐项验证行为。
+
+## 提交前
+
+- 使用 Python 3.11，按 README 安装相关模块依赖。执行以下检查，并按 ci/check.py 的路由补跑受影响模块。
+
+```sh
+ruff check .
+ruff format --check .
+python -m unittest discover -s ci -v
+python ci/check.py policy
+python ci/check.py data
+python ci/check.py acoustic
+git diff --cached --check
+git diff --cached --stat
+```
+
+- 逐项检查暂存内容。只用可分发的合成样本做 CI 测试。原始对白、歌曲、复听副本、私人清单、缓存和权重留在本机。
+- 涉及真实推理时在本机复验，记录设备、输入输出时长、资源占用、失败案例及听感验证范围。设置 LITESVC_WEIGHTS 可启用真实声码器测试。明确区分跳过与通过。
+
+## PR、合并和关闭 Issue
+
+1. 使用仓库 PR 模板说明可演示变化、验证结果和未完成项。全部验收条件满足时写 `Closes #编号`，部分完成时仅写 `Refs #编号`。
+2. 等待当前 PR 的模块 CI 和 CI gate 成功，检查验收记录。失败时查日志、修复并重跑。若 main 前进，更新分支后重新验证。
+3. 获得合并授权后，在可信本地 checkout 执行 `python ci/merge.py PR编号`。脚本核对目标分支、当前提交、基线和 CI gate，再按提交 SHA 执行 squash 合并。不得绕过检查直接合并或推送 main。
+4. 用 `gh pr view PR编号 --json state,mergedAt,mergeCommit` 确认已合并，再用 `gh issue view 编号 --json state` 核对关联 Issue。仅当 CI 通过、PR 已合并且验收完整时，才可补关未自动关闭的对应 Issue。保留父规格和未完成任务。
+5. 同步本地 main，向用户报告 PR、合并提交、Issue 状态和剩余限制。
