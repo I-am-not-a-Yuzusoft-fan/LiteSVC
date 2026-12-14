@@ -12,9 +12,8 @@ with (
         flags = [
             k
             for k, v in dict(
-                short=float(r["seconds"]) < 1,
+                short=float(r["seconds"]) < 1 or float(r["active25"]) < 0.5,
                 long=float(r["seconds"]) > 10,
-                quiet=float(r["active25"]) < 0.5,
                 weak_pitch=float(r["periodic"]) < 0.2,
                 peak=int(r["nearclip"]) > 50,
             ).items()

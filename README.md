@@ -1,6 +1,6 @@
 # LiteSVC
 
-[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) · 用日语对白训练轻量级歌声转换模型。当前仅有划分与声学网络原型，未验证真实歌声。
+[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) · 用日语对白训练轻量级歌声转换模型。已支持对白审计和划分，未验证真实歌声。
 
 ## PR 集成
 
@@ -35,3 +35,16 @@ python ci/check.py acoustic
 ```
 
 真实音频和 GPU 实验留在本机。按 #1 从统一命令行流程验收，保留数据划分、设备、耗时、峰值显存、盲听与旋律指标。CI 成功不代表训练音质达标。
+
+## 本地对白处理
+
+在仓库根目录运行。只做审计时安装 requirements/data.txt 即可。
+
+```sh
+python -m litesvc audit ../characters/lan outputs/lan
+python -m litesvc review outputs/lan
+```
+
+有声片段总时长不足 1 秒或有效时长不足 0.5 秒时统一标为 `short`。只有解码后所有声道采样值全为零才标为 `silent`。两类均可复听。
+
+每次审计请使用独立输出目录。audit.json 按相对路径记录指标，source.json 记录本机原件目录。review 将可解码的异常原件复制到 listen/原因/，损坏文件见 audit.json。复核时在 review 命令末尾追加 `--keep 相对路径`、`--exclude 相对路径` 或 `--slice 相对路径`。每次重跑需提供全部决定，未处理异常留在 review。切片以原始采样点区间 [start, end) 写入 manifest.json，保留原件。停顿至少 200 ms，片段至少 1 秒。首层子目录视为章节，平铺文件使用解码摘要分组。按组近似 8/1/1 分配，有效时长按 20 ms 帧统计。
