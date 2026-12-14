@@ -50,6 +50,11 @@ fit.add_argument(
     default=0.0,
     help="Harmonic prior strength from 0 to 1 (flag alone: 0.6)",
 )
+fit.add_argument(
+    "--wide",
+    action="store_true",
+    help="Use the larger energy-conditioned acoustic network",
+)
 fit.set_defaults(action=train)
 
 
@@ -66,6 +71,9 @@ listen.add_argument("output", type=Path)
 listen.add_argument("--source", type=Path, required=True)
 listen.add_argument("--weights", type=Path, required=True)
 listen.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+listen.add_argument(
+    "--detail", action="store_true", help="Enhance local Mel contrast before decoding"
+)
 listen.set_defaults(action=compare)
 args = parser.parse_args()
 try:

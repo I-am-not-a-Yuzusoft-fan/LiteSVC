@@ -37,6 +37,53 @@ class Acoustic(nn.Module):
         return output + x[:, :, 771:] if x.size(-1) > 771 else output
 
 
+WIDE_DILATIONS = (1, 2, 4, 8, 16, 1, 2, 4, 8, 16)
+
+
+class WideAcoustic(nn.Module):
+    """Predict spectral shape separately from frame level and harmonic contrast."""
+
+    def __init__(self, stats):
+        super().__init__()
+        self.content = nn.Sequential(nn.LayerNorm(768), nn.Linear(768, 192))
+        self.controls = nn.Sequential(nn.Linear(4, 128), nn.SiLU(), nn.Linear(128, 192))
+        self.blocks = nn.ModuleList(
+            nn.Sequential(
+                nn.Conv1d(384, 384, 3, padding=d, dilation=d),
+                nn.GELU(),
+                nn.Dropout(0.08),
+                nn.Conv1d(384, 384, 1),
+            )
+            for d in WIDE_DILATIONS
+        )
+        self.norms = nn.ModuleList(nn.LayerNorm(384) for _ in self.blocks)
+        self.head = nn.Sequential(nn.LayerNorm(384), nn.Linear(384, 200))
+        mean, std = scale(stats, "rms")
+        self.register_buffer("level_mean", mean)
+        self.register_buffer("level_std", std)
+        self.register_buffer("band_std", scale(stats, "mel")[1].clamp_min(0.1))
+
+    def forward(self, x, mask):
+        controls = x[:, :, 768:771]
+        rms = controls[:, :, 2:3] * self.level_std + self.level_mean
+        log_level = (rms.clamp_min(1e-5) / 0.02).log()
+        h = torch.cat(
+            [
+                self.content(x[:, :, :768]),
+                self.controls(torch.cat([controls, log_level / 3], -1)),
+            ],
+            -1,
+        )
+        for norm, block in zip(self.norms, self.blocks):
+            z = norm(h) * mask[:, :, None]
+            h = h + block(z.transpose(1, 2)).transpose(1, 2) * 0.5
+        shape, gain = self.head(h).chunk(2, -1)
+        output = shape + log_level / self.band_std
+        if x.size(-1) > 771:
+            output = output + x[:, :, 771:] * (1 + 0.75 * gain.tanh())
+        return output
+
+
 def scale(stats, key):
     return torch.tensor(stats[key]["mean"], dtype=torch.float32), torch.tensor(
         stats[key]["std"], dtype=torch.float32
@@ -101,13 +148,22 @@ def epoch(model, samples, device, opt=None):
             x = pad_sequence(xs, batch_first=True).to(device)
             target = pad_sequence(ys, batch_first=True).to(device)
             mask = (torch.arange(x.size(1))[None] < lengths[:, None]).to(device)
-            error = (model(x, mask) - target).abs().mean(-1)
+            residual = model(x, mask) - target
+            error = residual.abs().mean(-1)
             loss = (error * mask).sum() / count
             if not torch.isfinite(loss):
                 raise ValueError("Non-finite loss, check features and normalization")
             if opt is not None:
                 opt.zero_grad(set_to_none=True)
-                loss.backward()
+                objective = loss
+                if isinstance(model, WideAcoustic):
+                    dt = residual.diff(dim=1).abs().mean(-1)
+                    df = residual.diff(dim=2).abs().mean(-1)
+                    objective = (
+                        loss
+                        + 0.25 * ((dt * mask[:, 1:]).sum() + (df * mask).sum()) / count
+                    )
+                objective.backward()
                 nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
             total += loss.item() * count
@@ -151,8 +207,15 @@ def train(args):
             )
     if not all(sets.values()):
         raise ValueError("Need train and val samples")
-    model = Acoustic().to(device)
+    model = (WideAcoustic(stats) if args.wide else Acoustic()).to(device)
+    if args.wide and device == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
     opt = torch.optim.AdamW(model.parameters(), lr=0.0003)
+    schedule = (
+        torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.epochs, eta_min=2e-5)
+        if args.wide
+        else None
+    )
     args.output.mkdir(parents=True, exist_ok=True)
     run = dict(
         seed=args.seed,
@@ -161,10 +224,13 @@ def train(args):
         parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),
         config=dict(
             harmonic=args.harmonic,
+            wide=args.wide,
             content=768,
-            bottleneck=128,
-            hidden=256,
-            dilations=[1, 2, 4, 8, 16, 32],
+            bottleneck=192 if args.wide else 128,
+            hidden=384 if args.wide else 256,
+            dilations=WIDE_DILATIONS if args.wide else [1, 2, 4, 8, 16, 32],
+            delta_weight=0.25 if args.wide else 0,
+            schedule="cosine" if args.wide else "constant",
             mel=100,
             optimizer="AdamW",
             lr=0.0003,
@@ -182,12 +248,15 @@ def train(args):
         run["curve"].append(
             dict(
                 epoch=step,
+                lr=opt.param_groups[0]["lr"],
                 train_l1=train_loss,
                 val_l1=val_loss,
                 train_frames=n,
                 val_frames=v,
             )
         )
+        if schedule is not None:
+            schedule.step()
         if val_loss < best:
             best = val_loss
             run.update(best_epoch=step, best_val_l1=best)
@@ -197,6 +266,7 @@ def train(args):
                     stats=stats,
                     epoch=step,
                     harmonic=args.harmonic,
+                    wide=args.wide,
                 ),
                 args.output / "best.pt",
             )
@@ -209,6 +279,21 @@ def train(args):
         (args.output / "training.json").write_text(
             json.dumps(run, indent=2), encoding="utf8"
         )
+
+
+def enhance(mel, prior):
+    """Restore local contrast, preserving each frame's total Mel magnitude."""
+    from torch.nn.functional import avg_pool1d
+
+    y = mel + 0.18 * prior
+
+    def smooth(x):
+        return avg_pool1d(x[None], 5, 1, 2, count_include_pad=False)[0]
+
+    dt = (y - smooth(y.T).T).clamp(-1.5, 1.5)
+    df = (y - smooth(y)).clamp(-1.5, 1.5)
+    sharp = y + 0.28 * dt + 0.18 * df
+    return sharp + (mel.logsumexp(-1, keepdim=True) - sharp.logsumexp(-1, keepdim=True))
 
 
 @torch.inference_mode()
@@ -225,7 +310,7 @@ def compare(args):
         torch.set_num_threads(2)
     start = time.perf_counter()
     state = torch.load(args.checkpoint, weights_only=True, map_location="cpu")
-    model = Acoustic()
+    model = WideAcoustic(state["stats"]) if state.get("wide") else Acoustic()
     model.load_state_dict(state["model"])
     model.eval().to(device)
     stats = state["stats"]
@@ -248,7 +333,11 @@ def compare(args):
             args.report.parent / row["sample"], stats, n, state.get("harmonic", False)
         )
         predicted = model(x[None].to(device), torch.ones(1, n, device=device))[0].cpu()
-        pairs.append((original, target * std + mean, predicted * std + mean))
+        mel = predicted * std + mean
+        if args.detail:
+            prior = x[:, 771:] * std if x.size(-1) > 771 else torch.zeros_like(mel)
+            mel = enhance(mel, prior)
+        pairs.append((original, target * std + mean, mel))
         items.append(dict(source=row["source"], start=row["start"], end=row["end"]))
     del model
     acoustic_seconds = time.perf_counter() - start
@@ -269,11 +358,14 @@ def compare(args):
                 raise ValueError(
                     f"Invalid {key} reconstruction for {items[i]['source']}"
                 )
+            if key == "predicted" and args.detail:
+                signal = signal / (signal.abs().max() / 0.97).clamp_min(1.0)
             name = f"{i + 1:02d}-{key}.wav"
             sf.write(args.output / name, signal.numpy(), 24000, subtype="FLOAT")
             items[i][key] = name
     result = dict(
         epoch=state["epoch"],
+        detail=args.detail,
         device=device,
         items=items,
         acoustic_seconds=acoustic_seconds,

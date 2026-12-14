@@ -85,3 +85,16 @@ compare 使用同一特征报告、原件根目录和可信的本机检查点，
 ### 可选的谐波预测
 
 训练时追加 `--harmonic 0.6`，并指定新的输出目录。仅写 `--harmonic` 时强度为 0.6，可选范围为 0 到 1。省略该参数沿用原版。对有声帧，将基频整数倍附近的能量投影到 Mel 频带，去掉局部频谱均值后作为固定预测分量，声学网络学习剩余部分。compare 从检查点读取强度，旧检查点按 0 处理。建议同时复听持续元音、气声和尾音，过强的谐波可能引入额外嗡鸣。
+
+### 大容量声学模型
+
+在同一份特征上训练大模型，保留上一个实验目录。默认使用 CUDA，CPU 需另加 `--device cpu`。
+
+```sh
+python -m litesvc train outputs/features5/report.json outputs/wide5 --epochs 80 --seed 42 --wide --harmonic 0.6
+python -m litesvc compare outputs/features5/report.json outputs/wide5/best.pt outputs/wide5/listen --source ../characters/lan --weights checkpoints/pytorch_model.bin
+```
+
+`--wide` 使用 192 维内容瓶颈、384 隐藏通道和 10 层残差膨胀卷积。按帧分开建模对数能量和频谱形状。启用谐波时，每个频带的增益由网络随时间调整。训练目标在有效帧 L1 上加相邻时间帧和相邻频带的一阶差分误差，各自权重为 0.25。学习率按余弦从 0.0003 降至 0.00002。曲线和选优仍使用有效帧 L1，便于和小模型比较。compare 自动读取检查点中的模型类型，未标记的旧检查点使用原版。
+
+在 compare 命令末尾添加 `--detail` 可生成另一组预测音频。建议改用独立目录 outputs/wide5-detail/listen，保留未经增强的版本。增强在解码前适度提升谐波和局部时频对比度，保持每帧 Mel 幅度之和，并将预测 WAV 的峰值限制在 0.97 以内。增强可能加重齿音或尾音，复听时应同时比较两版。

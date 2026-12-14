@@ -82,8 +82,9 @@ class Training(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("LITESVC_WEIGHTS"), "local Vocos required")
     def test_compare_reloads_best_for_validation_only(self):
-        run = self.train("--harmonic")
+        run = self.train("--harmonic", "--wide")
         self.assertEqual(run["config"]["harmonic"], 0.6)
+        self.assertGreater(run["parameters"], 5_000_000)
         sf.write(
             self.root / "2.wav",
             0.2 * np.sin(2 * np.pi * 220 * np.arange(24000) / 24000),
@@ -96,6 +97,7 @@ class Training(unittest.TestCase):
                 "-m",
                 "litesvc",
                 "compare",
+                "--detail",
                 self.report,
                 self.out / "best.pt",
                 dest,
@@ -109,6 +111,7 @@ class Training(unittest.TestCase):
             check=True,
         )
         result = json.loads((dest / "comparison.json").read_text())
+        self.assertTrue(result["detail"])
         self.assertEqual(result["epoch"], run["best_epoch"])
         self.assertEqual([r["source"] for r in result["items"]], ["2.wav"])
         self.assertGreater(result["seconds"], 0)
@@ -118,6 +121,8 @@ class Training(unittest.TestCase):
             self.assertAlmostEqual(len(audio) / sr, 1, delta=0.012)
             self.assertTrue(np.isfinite(audio).all())
             self.assertGreater(np.std(audio), 1e-5)
+            if key == "predicted":
+                self.assertLessEqual(abs(audio).max(), 1.0)
 
     def test_rejects_validation_leakage(self):
         report = json.loads(self.report.read_text())
