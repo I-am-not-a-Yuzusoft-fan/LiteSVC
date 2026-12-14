@@ -1,0 +1,76 @@
+name: LiteSVC CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: litesvc-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      groups: ${{ steps.scope.outputs.groups }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -n "$BASE" ]; then
+            python ci/check.py plan "$BASE" "$GITHUB_SHA"
+          else
+            python ci/check.py plan
+          fi
+      - run: python ci/check.py policy
+      - run: python -m unittest discover -s ci -v
+      - run: |
+          python -m pip install ruff==0.11.12
+          ruff check .
+          ruff format --check .
+          python -m compileall -q ci litesvc tests
+  module:
+    needs: plan
+    name: module / ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run selected CPU suite
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          if [ -f "requirements/$GROUP.txt" ]; then
+            python -m pip install -r "requirements/$GROUP.txt"
+          fi
+          python ci/check.py "$GROUP"
+  gate:
+    name: CI gate
+    if: always()
+    needs: [plan, module]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: |
+          test "${{ needs.plan.result }}" = success
+          test "${{ needs.module.result }}" = success
