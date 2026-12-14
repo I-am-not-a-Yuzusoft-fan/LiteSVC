@@ -44,7 +44,7 @@ class Training(unittest.TestCase):
             )
         self.report.write_text(json.dumps(dict(stats=stats, items=items)))
 
-    def train(self):
+    def train(self, *options):
         subprocess.run(
             [
                 sys.executable,
@@ -59,6 +59,7 @@ class Training(unittest.TestCase):
                 "cpu",
                 "--seed",
                 "37",
+                *options,
             ],
             check=True,
         )
@@ -81,7 +82,8 @@ class Training(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("LITESVC_WEIGHTS"), "local Vocos required")
     def test_compare_reloads_best_for_validation_only(self):
-        run = self.train()
+        run = self.train("--harmonic")
+        self.assertEqual(run["config"]["harmonic"], 0.6)
         sf.write(
             self.root / "2.wav",
             0.2 * np.sin(2 * np.pi * 220 * np.arange(24000) / 24000),

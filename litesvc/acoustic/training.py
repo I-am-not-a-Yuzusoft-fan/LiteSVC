@@ -30,10 +30,11 @@ class Acoustic(nn.Module):
 
     def forward(self, x, mask):
         content = self.bottleneck(x[:, :, :768])
-        h = self.project(torch.cat([content, x[:, :, 768:]], -1)).transpose(1, 2)
+        h = self.project(torch.cat([content, x[:, :, 768:771]], -1)).transpose(1, 2)
         for block in self.blocks:
             h = h + block(h * mask[:, None])
-        return self.mel(h.transpose(1, 2))
+        output = self.mel(h.transpose(1, 2))
+        return output + x[:, :, 771:] if x.size(-1) > 771 else output
 
 
 def scale(stats, key):
@@ -42,7 +43,28 @@ def scale(stats, key):
     ).clamp_min(1e-5)
 
 
-def sample(path, stats, n):
+def harmonic_prior(f0, voiced):
+    """Log magnitude of a harmonic comb relative to a flat spectrum."""
+    from torchaudio.functional import melscale_fbanks
+
+    hz = torch.linspace(0, 12000, 513)
+    pitch = f0[:, None].clamp_min(1)
+    nearest = (hz / pitch).round().clamp_min(1) * pitch
+    width = 24 + hz * 0.009
+    comb = torch.exp(-0.5 * ((hz - nearest) / width).square())
+    filters = melscale_fbanks(513, 0.0, 12000.0, 100, 24000)
+    power = (comb @ filters) / filters.sum(0).clamp_min(1e-6)
+    contrast = (power + 0.025).log()
+    contrast = (
+        contrast
+        - torch.nn.functional.avg_pool1d(
+            contrast[:, None], 9, stride=1, padding=4, count_include_pad=False
+        )[:, 0]
+    )
+    return contrast * voiced[:, None]
+
+
+def sample(path, stats, n, harmonic=0.0):
     with np.load(path) as data:
         if not {"content", "f0", "voiced", "rms", "mel"}.issubset(data.files):
             raise ValueError("Run features through the content stage first")
@@ -57,6 +79,13 @@ def sample(path, stats, n):
 
     pitch = normalize(f0.clamp_min(1).log(), "log_f0") * voiced
     controls = torch.stack([pitch, voiced, normalize(rms, "rms")], 1)
+    if harmonic:
+        prior = (
+            harmonic
+            * harmonic_prior(f0, voiced)
+            / scale(stats, "mel")[1].clamp_min(0.1)
+        )
+        controls = torch.cat([controls, prior], 1)
     return torch.cat([content, controls], 1), normalize(mel, "mel")
 
 
@@ -89,6 +118,8 @@ def epoch(model, samples, device, opt=None):
 def train(args):
     start = time.perf_counter()
     device = args.device
+    if not 0 <= args.harmonic <= 1:
+        raise ValueError("Use --harmonic between 0 and 1")
     if args.epochs < 1:
         raise ValueError("Use at least one epoch")
     if device == "cuda":
@@ -111,7 +142,12 @@ def train(args):
                 ):
                     raise ValueError("Train and validation samples overlap")
             sets[row["split"]].append(
-                sample(args.report.parent / row["sample"], stats, row["frames"])
+                sample(
+                    args.report.parent / row["sample"],
+                    stats,
+                    row["frames"],
+                    args.harmonic,
+                )
             )
     if not all(sets.values()):
         raise ValueError("Need train and val samples")
@@ -124,6 +160,7 @@ def train(args):
         torch=str(torch.__version__),
         parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),
         config=dict(
+            harmonic=args.harmonic,
             content=768,
             bottleneck=128,
             hidden=256,
@@ -155,7 +192,12 @@ def train(args):
             best = val_loss
             run.update(best_epoch=step, best_val_l1=best)
             torch.save(
-                dict(model=model.state_dict(), stats=stats, epoch=step),
+                dict(
+                    model=model.state_dict(),
+                    stats=stats,
+                    epoch=step,
+                    harmonic=args.harmonic,
+                ),
                 args.output / "best.pt",
             )
         run.update(
@@ -202,7 +244,9 @@ def compare(args):
             raise ValueError("Comparison source changed, regenerate features")
         original = torchaudio.functional.resample(torch.from_numpy(audio), sr, 24000)
         n = row["frames"]
-        x, target = sample(args.report.parent / row["sample"], stats, n)
+        x, target = sample(
+            args.report.parent / row["sample"], stats, n, state.get("harmonic", False)
+        )
         predicted = model(x[None].to(device), torch.ones(1, n, device=device))[0].cpu()
         pairs.append((original, target * std + mean, predicted * std + mean))
         items.append(dict(source=row["source"], start=row["start"], end=row["end"]))

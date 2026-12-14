@@ -42,6 +42,14 @@ fit.add_argument("output", type=Path)
 fit.add_argument("--epochs", type=int, default=50)
 fit.add_argument("--seed", type=int, default=42)
 fit.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+fit.add_argument(
+    "--harmonic",
+    nargs="?",
+    type=float,
+    const=0.6,
+    default=0.0,
+    help="Harmonic prior strength from 0 to 1 (flag alone: 0.6)",
+)
 fit.set_defaults(action=train)
 
 

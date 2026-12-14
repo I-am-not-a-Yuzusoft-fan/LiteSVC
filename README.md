@@ -81,3 +81,7 @@ python -m litesvc compare outputs/features5/report.json outputs/run5/best.pt out
 train 和 compare 也支持 `--device cpu`。每次实验使用独立目录。训练只读取缓存，采用 128 维内容瓶颈、256 通道和 6 层残差膨胀卷积，输出 100 维归一化 Mel。AdamW 学习率 0.0003，每批 4 条，梯度范数上限 1。每轮按有效帧数加权统计 L1，验证集损失最低时更新 best.pt。training.json 记录曲线、参数量和资源占用。
 
 compare 使用同一特征报告、原件根目录和可信的本机检查点，重载模型后依次导出 original、real 和 predicted 三种 24 kHz WAV。comparison.json 对应原件和采样点区间，记录所选轮次、耗时及 PyTorch 峰值显存。声学阶段计时包含重载和读取样本，总时间还包含声码器和写盘。复听时先对比原声与真实 Mel 重建，再用预测结果判断声学模型带来的差异。
+
+### 可选的谐波预测
+
+训练时追加 `--harmonic 0.6`，并指定新的输出目录。仅写 `--harmonic` 时强度为 0.6，可选范围为 0 到 1。省略该参数沿用原版。对有声帧，将基频整数倍附近的能量投影到 Mel 频带，去掉局部频谱均值后作为固定预测分量，声学网络学习剩余部分。compare 从检查点读取强度，旧检查点按 0 处理。建议同时复听持续元音、气声和尾音，过强的谐波可能引入额外嗡鸣。
