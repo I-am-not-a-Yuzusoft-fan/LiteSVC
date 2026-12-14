@@ -70,6 +70,23 @@ python -m litesvc features outputs/lan/manifest.json outputs/features --models c
 
 ## 训练和验证集复听（#5）
 
+### 落地基线与对照
+
+后续干声转换、网页和演示默认沿用最终复听的 **4 号**。四版都使用同一对 XL 和 Wide 检查点，等权平均预测 Mel。下表按最终试听页按键编号，后文的历史编号仅在各自实验中有效。
+
+| 按键 | 用途 | 修复器 | Vocos | 额外参数 |
+|---|---|---|---|---|
+| 1 | 联合微调对照（原 6 号） | joint | 微调 | 无 |
+| 2 | 细节增强对照（原 8 号） | joint | 微调 | `--detail` |
+| 3 | 关闭源谐波的对照 | transient | 原版 | `--intermediate outputs/intermediate` |
+| **4** | **原调落地基线** | transient | 原版 | `--intermediate outputs/intermediate --excitation` |
+
+复现 1、2 号使用下文联合微调的 compare 命令。3、4 号使用「原调重建的起音与谐波实验」命令。每版指定独立输出目录。比较 3 与 4 可单独检验源谐波处理。移调时先关闭该处理，避免带回原音高。跨说话人音色和歌声仍需独立验证。
+
+本机存档 `outputs/selected-v4/manifest.json` 记录 4 号的重放命令与摘要，`controls/manifest.json` 记录 1～3 号及其附加权重，`matched/index.html` 提供逐句响度匹配试听。原始音频、模型、缓存与试听页仅保存在本机。
+
+### 首轮训练
+
 先从已复听、无异常的 train 中选取 5～10 分钟，另取固定的 val，沿用原清单的采样点区间和分组。将子清单放在 source.json 旁，单独提取特征以确保统计量来自本次训练子集。首轮使用种子 42 和 Python 3.11 的 random.Random(42).shuffle 对原 items 排序，按顺序累积 train 到有效声音至少 300 秒，另取前 8 条 val。
 
 ```sh

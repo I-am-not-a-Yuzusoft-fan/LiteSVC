@@ -2,6 +2,7 @@
 
 ## 开始任务
 
+- 后续功能以 README 的「落地基线与对照」4 号为默认起点。保留 1、2、3 号供复听和文档对照。新实验使用独立目录，勿覆盖本机 outputs/selected-v4 及其 controls 子目录。移调时禁用未经移调的源谐波回填，另行验证跨说话人音色。
 - 阅读 README.md、项目规格 #1 和目标 Issue 的验收条件。先检查工作区，保留用户已有改动。
 - 从最新 origin/main 创建 issue-编号-主题 分支。每个功能 PR 只关联一个任务，依赖前一个 PR 时先等它合并。
 - 沿用 python -m litesvc 公开入口。模块代码、unittest 测试和依赖分别放在 litesvc/模块名、tests/模块名、requirements/模块名.txt。通过公开接口逐项验证行为。
