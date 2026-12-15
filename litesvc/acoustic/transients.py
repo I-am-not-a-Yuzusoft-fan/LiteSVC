@@ -193,7 +193,7 @@ def train(args, rng, start):
             record(args, log, step, loss, start)
 
 
-def excitation(mel, wav, voiced):
+def excitation(mel, wav, voiced, f0=None, trace=None):
     """Use source harmonic contrast for pitch-preserving resynthesis only."""
     import torchaudio
 
@@ -214,6 +214,22 @@ def excitation(mel, wav, voiced):
     change = contrast - mel
     strength = F.avg_pool1d(voiced[None, None], 5, 1, 2)[0, 0] * voiced
     weight = ((72 - torch.arange(100)) / 20).clamp(0, 1)
+    if f0 is not None:
+        # Only pass detail near multiples of F0. Allow for the STFT main lobe.
+        hz = torch.arange(spec.size(1)) * 24000 / 1024
+        fundamental = f0[:, None].clamp_min(1)
+        nearest = (hz / fundamental).round().clamp_min(1) * fundamental
+        width = (30 + hz * 0.012).minimum(0.24 * fundamental)
+        mask = torch.exp(-0.5 * ((hz - nearest) / width) ** 2)
+        power = spec.square()
+        share = (power * mask).sum(1) / power.sum(1).clamp_min(1e-9)
+        # A missing fundamental can also indicate two voices sharing a subharmonic.
+        base = (power * mask * (nearest == fundamental)).sum(1)
+        support = (base / power.sum(1).clamp_min(1e-9) / 0.05).clamp(0, 1)
+        share = share * (0.6 + 0.4 * support)
+        strength = strength * F.avg_pool1d(share[None, None], 5, 1, 2)[0, 0]
+        trace["harmonic_strength"] = (0.9 * strength).tolist()
+        weight = weight * (mask @ F.normalize(bands, p=1, dim=0))
     result = mel + 0.9 * strength[:, None] * weight * (change - smooth(change)).clamp(
         -3, 3
     )
