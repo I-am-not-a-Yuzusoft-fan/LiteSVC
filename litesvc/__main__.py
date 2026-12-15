@@ -1,3 +1,4 @@
+from litesvc.acoustic.convert import convert
 from litesvc.acoustic.features import features
 from litesvc.acoustic.reconstruct import reconstruct
 import argparse
@@ -175,6 +176,146 @@ mid.add_argument("output", type=Path)
 mid.add_argument("--source", type=Path, required=True)
 mid.add_argument("--whisper", type=Path, default=Path("checkpoints/small.pt"))
 mid.set_defaults(action=intermediate)
+
+
+def train_nsf(args):
+    from litesvc.acoustic.nsf_train import train
+
+    train(args)
+
+
+nsf = commands.add_parser("train-nsf")
+nsf.add_argument("report", type=Path)
+nsf.add_argument("output", type=Path)
+for key in ("source", "models", "vocoder", "reference"):
+    nsf.add_argument("--" + key, type=Path, required=True)
+nsf.add_argument("--voice", required=True)
+nsf.add_argument("--steps", type=int, default=2500)
+nsf.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+nsf.add_argument("--seed", type=int, default=42)
+nsf.add_argument(
+    "--consistent",
+    action="store_true",
+    help="Align clean and resampled views of each training utterance",
+)
+nsf.set_defaults(action=train_nsf)
+
+
+def train_range(args):
+    from litesvc.acoustic.curriculum import train
+
+    train(args)
+
+
+course = commands.add_parser("train-range")
+course.add_argument("model", type=Path)
+course.add_argument("output", type=Path)
+course.add_argument("--voice", required=True)
+course.add_argument("--steps", type=int, default=160, help="updates per stage attempt")
+course.add_argument("--batch-size", type=int, default=6)
+course.add_argument(
+    "--clock",
+    type=int,
+    choices=range(1, 7),
+    default=3,
+    help="maximum attempts per pitch including the first",
+)
+course.add_argument("--limit", type=int, choices=[1, 2, 4, 6, 9, 12], default=12)
+course.add_argument("--resume", type=Path)
+course.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+course.set_defaults(action=train_range)
+
+
+def train_diffusion(args):
+    from litesvc.acoustic.diffusion import train
+
+    train(args)
+
+
+diffusion = commands.add_parser("train-diffusion")
+for field in ("model", "views", "output"):
+    diffusion.add_argument(field, type=Path)
+diffusion.add_argument("--voice", required=True)
+diffusion.add_argument(
+    "--resume", type=Path, help="last.pt for a new learning rate cycle"
+)
+diffusion.add_argument("--steps", type=int, default=800)
+diffusion.add_argument("--batch-size", type=int, default=6)
+diffusion.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+diffusion.set_defaults(action=train_diffusion)
+
+
+def train_diction(args):
+    from litesvc.acoustic.diction import train
+
+    train(args)
+
+
+diction = commands.add_parser("train-diction")
+for key in ("model", "lead", "views", "transcript", "output"):
+    diction.add_argument(key, type=Path)
+diction.add_argument("--voice", required=True)
+diction.add_argument("--steps", type=int, default=240)
+diction.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+diction.add_argument(
+    "--holdout",
+    type=float,
+    nargs="+",
+    required=True,
+    help="start times of ten-second scoring windows",
+)
+diction.set_defaults(action=train_diction)
+
+
+conversion = commands.add_parser("convert")
+conversion.add_argument("source", type=Path)
+conversion.add_argument("output", type=Path)
+conversion.add_argument("--bundle", type=Path, default=Path("outputs/selected-v4"))
+conversion.add_argument(
+    "--vocal-guide",
+    type=Path,
+    help="Aligned stereo vocals before karaoke separation, for missing centre notes",
+)
+conversion.add_argument(
+    "--focus-lead",
+    action="store_true",
+    help="Reduce off-center vocals in a stereo stem",
+)
+conversion.add_argument(
+    "--repair-octaves",
+    action="store_true",
+    help="Correct brief octave excursions between voiced notes",
+)
+conversion.add_argument(
+    "--selective-harmonics",
+    action="store_true",
+    help="Limit original-pitch detail to supported harmonics",
+)
+conversion.add_argument("--retrieval", type=float, help="NSF target code blend, 0 to 1")
+conversion.add_argument(
+    "--clarity",
+    action="store_true",
+    help="Refine voiced harmonics and fricative detail for isolated NSF vocals",
+)
+conversion.add_argument(
+    "--natural",
+    action="store_true",
+    help="Original-pitch NSF with harmonic tuning and high-frequency source detail",
+)
+conversion.add_argument(
+    "--target-only",
+    action="store_true",
+    help="NSF with target spectral calibration and no source audio blending",
+)
+conversion.add_argument(
+    "--timbre-profile",
+    type=Path,
+    help="Single-voice calibration JSON for --target-only, bound to the model and dictionary",
+)
+conversion.add_argument("--diffusion", type=Path)
+conversion.add_argument("--diffusion-steps", type=int, default=8)
+conversion.add_argument("--diffusion-strength", type=float, default=0.65)
+conversion.set_defaults(action=convert)
 args = parser.parse_args()
 try:
     args.action(args)

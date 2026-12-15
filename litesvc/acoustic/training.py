@@ -476,9 +476,16 @@ def compare(args):
         if args.excitation:
             from .transients import excitation
 
-            mel = excitation(mel, original, x[:, 769])
+            trace = {}
+            f0 = None
+            if getattr(args, "selective_harmonics", False):
+                with np.load(args.report.parent / row["sample"]) as data:
+                    f0 = torch.from_numpy(data["f0"]).float()
+            mel = excitation(mel, original, x[:, 769], f0, trace)
         pairs.append((original, target * std + mean, mel))
         items.append(dict(source=row["source"], start=row["start"], end=row["end"]))
+        if args.excitation:
+            items[-1].update(trace)
     del model, second
     acoustic_seconds = time.perf_counter() - start
     vocoder = load_vocos(args.weights).to(device)
