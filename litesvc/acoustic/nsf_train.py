@@ -258,7 +258,6 @@ def package(folder, models, archive, reference, voice):
 
 
 def train(args):
-
     if args.steps < 1 or not args.voice.strip():
         raise ValueError("Need a voice name and positive steps")
     if args.output.exists():
