@@ -121,6 +121,19 @@ def convert(args):
         raise ValueError("--clarity requires an NSF bundle")
     if args.target_only and (not nsf or args.natural or args.clarity):
         raise ValueError("--target-only needs NSF without --natural or --clarity")
+    style_path = getattr(args, "styles", None)
+    style_name = getattr(args, "style", None)
+    strengths = [
+        getattr(args, "style_" + k, 1.0) for k in ("pitch", "energy", "timbre")
+    ]
+    if bool(style_path) != bool(style_name) or (
+        not style_name and strengths != [1.0, 1.0, 1.0]
+    ):
+        raise ValueError("Supply --styles and --style together")
+    if style_path and (not args.target_only or weights_only or timbre):
+        raise ValueError(
+            "Styles require --target-only with a full NSF bundle and no timbre profile"
+        )
     if args.diffusion and not args.target_only:
         raise ValueError("--diffusion requires --target-only")
     if args.natural and not nsf:
@@ -155,6 +168,11 @@ def convert(args):
         if sr == ref_rate and np.array_equal(voice, ref.mean(1)):
             raise ValueError("Choose a source independent of the target reference")
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    style = None
+    if style_path:
+        from .styles import SingingStyle
+
+        style = SingingStyle(style_path, cfg, style_name, device, *strengths)
     denoiser = None
     if args.diffusion:
         from .diffusion import load
@@ -184,7 +202,7 @@ def convert(args):
                 sr,
                 bundle,
                 device,
-                (1.0 if timbre else 0.80 if args.target_only else 0.55)
+                (1.0 if timbre or style else 0.80 if args.target_only else 0.55)
                 if args.retrieval is None
                 else args.retrieval,
                 args.repair_octaves,
@@ -192,10 +210,19 @@ def convert(args):
                 args.natural,
                 identity if args.target_only else None,
                 timbre=timbre,
+                style=style,
                 denoiser=denoiser,
                 diffusion_steps=args.diffusion_steps,
                 diffusion_strength=args.diffusion_strength,
             )
+            if style:
+                result["style"] = dict(
+                    name=style_name,
+                    checkpoint=str(style_path),
+                    pitch=style.pitch,
+                    energy=style.energy,
+                    timbre=style.timbre,
+                )
             if denoiser is not None:
                 result["diffusion"] = dict(
                     checkpoint=str(args.diffusion),

@@ -7,6 +7,18 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(prog="python -m litesvc")
 commands = parser.add_subparsers(required=True)
+
+
+def webui(args):
+    from litesvc.web.server import serve
+
+    serve(args)
+
+
+studio = commands.add_parser("webui")
+studio.add_argument("--port", type=int, default=7860)
+studio.add_argument("--no-browser", action="store_true")
+studio.set_defaults(action=webui)
 audit = commands.add_parser("audit")
 audit.add_argument("source", type=Path)
 audit.add_argument("output", type=Path)
@@ -267,6 +279,20 @@ diction.add_argument(
 diction.set_defaults(action=train_diction)
 
 
+def train_styles(args):
+    from litesvc.acoustic.styles import train
+
+    train(args)
+
+
+styles = commands.add_parser("train-styles")
+for field in ("model", "views", "labels", "output"):
+    styles.add_argument(field, type=Path)
+styles.add_argument("--voice", required=True)
+styles.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
+styles.add_argument("--steps", type=int, default=900)
+styles.set_defaults(action=train_styles)
+
 conversion = commands.add_parser("convert")
 conversion.add_argument("source", type=Path)
 conversion.add_argument("output", type=Path)
@@ -312,6 +338,10 @@ conversion.add_argument(
     type=Path,
     help="Single-voice calibration JSON for --target-only, bound to the model and dictionary",
 )
+conversion.add_argument("--styles", type=Path)
+conversion.add_argument("--style")
+for control in ("pitch", "energy", "timbre"):
+    conversion.add_argument("--style-" + control, type=float, default=1.0)
 conversion.add_argument("--diffusion", type=Path)
 conversion.add_argument("--diffusion-steps", type=int, default=8)
 conversion.add_argument("--diffusion-strength", type=float, default=0.65)

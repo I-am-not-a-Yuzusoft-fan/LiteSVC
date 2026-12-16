@@ -1,0 +1,6 @@
+-r acoustic.txt
+librosa>=0.10,<1
+pyyaml>=6,<7
+einops>=0.7,<1
+rotary-embedding-torch>=0.6,<1
+beartype==0.20.2

@@ -344,6 +344,8 @@ def synthesize(
     denoiser=None,
     diffusion_steps=8,
     diffusion_strength=0.65,
+    style=None,
+    semitones=0,
 ):
     from .singing import repair_octaves
 
@@ -360,13 +362,23 @@ def synthesize(
     octave_frames = int(np.count_nonzero(raw != f0.numpy()))
     if natural or target_voice:
         f0 = tune_pitch(f0, frames)
+    if semitones:
+        if not target_voice or natural or not -12 <= semitones <= 12:
+            raise ValueError(
+                "Transposition requires target-only mode within one octave"
+            )
+        f0 = f0 * (2 ** (semitones / 12))
     start = time.perf_counter()
     units = Units(bundle / "small.pt", device)(audio, seconds)
     model = Singer.from_weights(bundle / "best.pt")
     model.eval().to(device)
+    codes = model.encode(units.to(device))
+    if style is not None:
+        if not target_voice:
+            raise ValueError("A style requires a target voice")
+        f0, rms, env, accent = style.apply(f0, rms, codes)
     controls = conditioning(f0, rms).to(device)
     pitch_controls = controls.clone() if denoiser is not None else None
-    codes = model.encode(units.to(device))
     count = 0
     if amount:
         bank = (
@@ -375,7 +387,12 @@ def synthesize(
             .to(device)
         )
         count = len(bank)
-        codes = retrieve(codes, controls[:, 1], bank, amount, voiced_only=bool(timbre))
+        z = codes
+        codes = retrieve(
+            z, controls[:, 1], bank, amount, voiced_only=bool(timbre or style)
+        )
+        if style is not None:
+            codes = style.retrieve(codes, z, controls[:, 1], amount)
     mask = torch.ones(1, len(codes), 1, device=device)
     if target_voice:
         from . import target
@@ -383,10 +400,18 @@ def synthesize(
         centre, scale, tilt = target.settings(target_voice)
         if timbre and timbre["neutral_formants"]:
             scale, tilt = 1.0, 0.0
-        controls[:, 0] = (
-            0.32 * controls[:, 0] + 0.68 * math.log(centre / 260) * controls[:, 1]
-        )
+        if style is not None:
+            centre, scale, tilt = style.center, 1.0, 0.0
+            controls[:, 0] = (
+                0.75 * controls[:, 0] + 0.25 * math.log(centre / 260) * controls[:, 1]
+            )
+        else:
+            controls[:, 0] = (
+                0.32 * controls[:, 0] + 0.68 * math.log(centre / 260) * controls[:, 1]
+            )
     mel = model.decode(codes[None], controls[None], mask)[0]
+    if style is not None:
+        mel = target.mix_registers(model, codes, controls, mask, mel, centre, 0.12)
     if timbre:
         mel = target.mix_registers(
             model, codes, controls, mask, mel, centre, timbre["register_mix"]
@@ -405,6 +430,8 @@ def synthesize(
     mel = mel.cpu()
     if target_voice:
         mel = target.calibrate(mel, controls, model.style, rms)
+        if style is not None:
+            mel += env
     if clarity or natural:
         mel = refine_mel(mel, frames, f0, sr, natural)
     elapsed = time.perf_counter() - start
@@ -437,7 +464,12 @@ def synthesize(
             )
 
         source = torchaudio.functional.resample(torch.from_numpy(wav), sr, RATE)
-        ratio = np.clip(level(source.numpy()[:n]) / (level(y) + 0.0015), 0, 3.5)
+        envelope = level(source.numpy()[:n])
+        if style is not None:
+            envelope *= np.exp(np.interp(np.arange(n), seconds.numpy() * RATE, accent))
+        ratio = np.clip(envelope / (level(y) + 0.0015), 0, 3.5)
+        if style is not None:
+            ratio *= np.clip(ratio.clip(0.001) ** (-0.15), 0.7, 1.4)
         if timbre and timbre["dynamics"]:
             # Retain some decoder dynamics without raising silence or losing
             # weak syllables. Limit deviation from the original envelope.
