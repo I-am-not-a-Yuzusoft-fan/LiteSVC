@@ -99,7 +99,14 @@ def describe(d):
 def catalog():
     parent = ROOT.parent
     models = [
-        dict(id=k, name=v["name"], labels=v["labels"], compact=v.get("compact", False))
+        dict(
+            id=k,
+            name=v["name"],
+            labels=v["labels"],
+            compact=v.get("compact", False),
+            clarity=v.get("clarity", False),
+            articulation=v.get("articulation", False),
+        )
         for k, v in voices().items()
     ]
     jobs = []

@@ -51,6 +51,7 @@ function update(){
  $('retrieve').disabled=!training&&!!model?.compact;
  $('retrieve').parentElement.hidden=$('retrieve').disabled;
  $('hint').textContent=labels.length?'可切换同一歌手的不同声线，或选择基础音色。':version==='3.5'?'使用 V3.5 声学模型与浅扩散。':'没有独立声线时，沿用 V3.5 的转换路径。';
+ if(version==='4')$('hint').textContent='V4 清晰度优先 · 需要已配置咬字模型和 RVC 解码器的角色。';
  if(!model)$('hint').textContent='请按 README 配置推理包后刷新列表，或选择「训练新角色」。';
  if(model?.compact)$('hint').textContent='精简包仅供基础音色推理，不包含检索库和独立声线。';
  $('new').hidden=!training;$('old').hidden=training;
@@ -140,14 +141,14 @@ async function launch(action){
   await watch(d.key);
  }catch(e){setBusy(false);error(e)}
 }
-for(const b of document.querySelectorAll('[data-v]'))b.onclick=()=>{version=b.dataset.v;update()};
+for(const b of document.querySelectorAll('[data-v]'))b.onclick=()=>{version=b.dataset.v;if(version==='4'){training=false;if(lib.models.some(m=>m.id==='rin'))$('model').value='rin'}update()};
 for(const b of document.querySelectorAll('[data-action]'))b.onclick=()=>launch(b.dataset.action);
 $('launch').onclick=()=>launch(training?'pipeline':'cover');
 $('stop').onclick=()=>api('stop',{key}).catch(error);
 $('open').onclick=()=>api('open',{key}).catch(error);
 $('track').onchange=playTrack;
 $('history').onchange=()=>{if($('history').value)watch($('history').value)};
-$('newVoice').onclick=()=>{training=true;update()};$('existing').onclick=()=>{training=false;update()};
+$('newVoice').onclick=()=>{training=true;if(version==='4')version='3.6';update()};$('existing').onclick=()=>{training=false;update()};
 for(const id of ['kind','group','model','label','role'])$(id).oninput=update;
 $('songs').onchange=()=>{$('source').value=$('songs').value;update()};
 $('source').oninput=()=>{$('songs').value='';update()};

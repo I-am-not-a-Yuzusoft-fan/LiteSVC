@@ -10,8 +10,8 @@ import soundfile as sf
 import torch
 import torchaudio
 from ..acoustic import curriculum, diffusion, nsf, nsf_train, pitch, styles
-from .library import ROOT, files, save
-from .stems import RATE, load_audio, separator, isolate, lead
+from .library import ROOT, files, save, publish
+from .stems import RATE, load_audio, separator, cached_isolate, lead
 
 MODELS = ROOT / "checkpoints"
 
@@ -41,10 +41,7 @@ def candidates(cfg, run, device):
             continue
         x = load_audio(p)
         if cfg["kind"] == "song":
-            x = isolate(x, device)
-            stems = run / "samples"
-            stems.mkdir(exist_ok=True)
-            sf.write(stems / f"{i:04}.wav", x, RATE, subtype="FLOAT")
+            x = cached_isolate(x, device)
         count = 0
         for a in range(0, len(x), 7 * RATE):
             if len(clips) >= cfg["limit"] or count >= max(
@@ -232,5 +229,12 @@ def train(cfg, run, device):
                 output=run / "styles",
             )
         )
+    publish(
+        run.name,
+        model / "bundle",
+        run / "diffusion/best.pt",
+        run / "styles/styles.pt",
+        labels,
+    )
     save(run / "voice-ready.json", dict(name=name, labels=labels))
     return labels

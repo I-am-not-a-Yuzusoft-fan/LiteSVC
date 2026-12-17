@@ -1,4 +1,4 @@
-# LiteSVC V3.6
+# LiteSVC V4 清晰度优先
 
 LiteSVC 是本地单角色歌声转换工具。已有模型可以直接翻唱，自己的对白或歌唱录音可以训练成独立角色。WebUI 默认选择 V3.6，保留 V3.5 基础音色路径。
 
@@ -22,6 +22,12 @@ LiteSVC 是本地单角色歌声转换工具。已有模型可以直接翻唱，
 
 每个角色单独训练。V3.6 用同组不同片段做监督对比学习，按组平衡采样。借鉴 [VibE-SVC2](https://arxiv.org/abs/2606.17126) 的独立控制思路，分别处理基频和线性能量的慢速轮廓与快速变化。声线模块在声学解码前调整颤音、力度和检索特征，在浅扩散后补偿频谱。没有分组或选择「基础音色」时，沿用 V3.5 路径。
 
+### V4 清晰度优先（实验版）
+
+在 WebUI 选择 V4、已有角色及目标歌曲，使用基础音色进行预览或翻唱。V4 使用 V3.6 基础人声提供中低频音色和强弱参考，ContentVec 与 RMVPE 提供内容及音高，同角色 RVC v2 解码器生成整句波形。此路径可能减弱音高跟随，仍有辅音错读和促音偏弱的问题，详见 [#23](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/23)。
+
+需要在完整角色目录中额外提供匹配的 `articulation.pt` 和 `consonants.ts`，并准备 `checkpoints/vec-768-layer-12.onnx`。仓库只提供代码，常规训练不会自动生成这些资产，缺少资产时请选择 V3.6。V4 暂不支持分组声线或直接训练。单曲音素修正工具不自动应用到 WebUI。
+
 ## 项目架构
 
 ```text
@@ -36,9 +42,13 @@ LiteSVC 是本地单角色歌声转换工具。已有模型可以直接翻唱，
    │  ├─ data/                  对白整理与切分
    │  └─ web/                   网页、任务服务、分轨、训练与混音
    ├─ requirements/             模块依赖
-   ├─ checkpoints/              公共基础模型和下载的角色包
-   ├─ cache/                    声码器、分轨模型和可复用的目标分轨
-   ├─ outputs/studio/           每次运行的模型、日志和音频
+   ├─ checkpoints/              公共训练基础模型
+   ├─ model/                    WebUI 唯一角色库，每个角色或训练版本一个子目录
+   ├─ cache/
+   │  ├─ webui/tracks/          歌声训练和目标翻唱共享的人声缓存
+   │  ├─ stems/                 分轨模型、代码和配置
+   │  └─ pcnsf2025.oudep        训练和角色打包使用的声码器
+   ├─ outputs/studio/           训练中间文件、任务日志和音频
    ├─ tests/                    模块测试
    └─ ci/                       模块选择与 CI gate 检查
 ```
@@ -103,9 +113,9 @@ $role = "Lan"
 $zip = "LiteSVC-$role-v3.5.zip"
 $expected = (Get-Content SHA256SUMS.txt | Where-Object { $_.EndsWith("  $zip") }) -split '\s+'
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected[0]) { throw "SHA256 mismatch" }
-Expand-Archive -LiteralPath $zip -DestinationPath checkpoints
-Copy-Item checkpoints/small.pt, checkpoints/rmvpe.onnx -Destination "checkpoints/$role/"
-Copy-Item cache/pcnsf2025.oudep "checkpoints/$role/vocoder.oudep"
+Expand-Archive -LiteralPath $zip -DestinationPath model
+Copy-Item checkpoints/small.pt, checkpoints/rmvpe.onnx -Destination "model/$role/"
+Copy-Item cache/pcnsf2025.oudep "model/$role/vocoder.oudep"
 ```
 
 角色目录应有 `best.pt`、`diffusion.pt`、`voice.json` 和刚复制的三个文件。精简包只支持基础音色推理，WebUI 会关闭检索。公开仓库提供 V3.6 训练和推理代码，不含私人歌手权重、训练录音、检索库或续训数据。要使用多声线，请按第 5 节自行训练。
@@ -157,7 +167,7 @@ characters/歌手A/
 2. 使用 V3.6 歌声训练时，上例选「每个子目录一种声线」。也可以按文件名分组。至少两组，每组至少 4 段有效片段。单一唱法选「不分组」。对白直接训练基础音色。建议每种唱法准备多首录音，减少模型记住单首歌混音的风险。
 3. 在「训练设置」查看片段上限和各阶段步数。默认最多选 160 段，每段最长 7 秒，过滤短于 1.8 秒或有效人声不足的片段。音域扩展要求至少 16 个有声比例超过 55% 的训练片段，每级最多尝试 3 次，通过阈值为 95%。条件不足或首级未通过时使用原调底模。
 4. 选好目标歌曲，按第 4 节设置分轨和参数。点击「一键训练并翻唱」，系统依次完成样本处理、特征提取、声学训练、可选音域反馈、浅扩散、可选声线训练、目标分轨、转换和混音。多声线默认使用按名称排序的第一组。若要指定其他声线，先点「仅训练并保存模型」，再在「使用已有模型」中选择训练结果和声线。
-5. 在「运行日志」查看进度。每次任务保存在独立的 `outputs/studio/<任务编号>/`。训练完成后请保留整个任务目录以便重新加载角色。任务失败时检查 `run.log` 末尾的提示。若模型列表为空，先检查角色目录是否多嵌套了一层、六个文件是否齐全。
+5. 在「运行日志」查看进度。每次任务保存在独立的 `outputs/studio/<任务编号>/`。训练成功后会将完整推理包独立保存到 `model/<任务编号>/`。WebUI 只扫描 `model/` 的直接子目录，显示角色名和版本。清理任务目录不影响推理，但会删除训练过程、续训数据和试听记录。任务失败时检查 `run.log` 末尾的提示。若模型列表为空，先检查角色目录是否多嵌套了一层、六个文件是否齐全。
 
 | 输出 | 用途 |
 |---|---|
@@ -165,4 +175,14 @@ characters/歌手A/
 | `lead.wav`、`backing.wav` | 目标主唱与分轨伴奏，未分轨时没有伴奏文件 |
 | `vocal.wav` | 转换后的人声 |
 | `request.json`、`run.log` | 运行参数和日志 |
-| `range/bundle/`、`diffusion/`、可选的 `styles/` | 新训练角色的声学模型、浅扩散和声线权重 |
+| `model/<任务编号>/`（仓库根目录下） | 独立推理包，含声学权重、检索库、浅扩散、推理依赖及可选的 `styles.pt` 和 `labels.json` |
+
+### 6. 复用与清理分轨缓存
+
+歌声训练、仅分轨和翻唱共用 `cache/webui/tracks/`。首次分轨会保存双声道人声，伴奏由输入减去人声得到。更换角色或调整翻唱参数时，只要解码后的音频和分轨版本相同，日志就会显示「复用分轨缓存」。15 秒试听与整曲分别缓存。无法读取或格式不符的缓存会自动重建。
+
+1. 等待训练、分轨和翻唱任务结束，关闭 WebUI。
+2. 打开仓库下的 `cache/webui/tracks/`，仅删除需要清理的哈希命名 WAV 文件。目录不存在时无需操作。旧版 `cache/studio/` 中的同名文件可在停机时移入新目录，遇到重名时保留新版文件。
+3. 重新启动 WebUI。对已清理的曲目执行「仅分轨」会重建缓存，再次运行时可从日志确认复用。
+
+请保留 `cache/stems/`、`cache/pcnsf2025.oudep` 和其他运行依赖。清理分轨缓存不会删除 `model/` 中的角色或 `outputs/studio/` 中的成品。缓存含本地人声，请勿上传。

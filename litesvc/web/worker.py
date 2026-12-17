@@ -1,7 +1,6 @@
 """Run one studio task in a cancellable child process."""
 
 from pathlib import Path
-import hashlib
 import sys
 import numpy as np
 import soundfile as sf
@@ -10,7 +9,7 @@ from ..acoustic import nsf, diffusion
 from ..acoustic.features import verify
 from ..acoustic.styles import SingingStyle
 from .library import ROOT, read, save, voices
-from .stems import RATE, lead, load_audio, isolate, separator
+from .stems import RATE, lead, load_audio, cached_isolate, separator
 
 
 def target(cfg, run, device):
@@ -19,18 +18,8 @@ def target(cfg, run, device):
     x = load_audio(source, 15 if preview else None, cfg["start"] if preview else 0)
     if cfg["separate"] or cfg["action"] == "split":
         print("分离目标人声与伴奏", source.name, flush=True)
-        key = hashlib.sha256(b"BS317-1" + x.tobytes()).hexdigest()
-        dest = ROOT / "cache/studio" / (key + ".wav")
-        if dest.is_file():
-            print("使用已校验音源对应的分轨缓存", flush=True)
-            vocal = sf.read(dest, dtype="float32")[0]
-        else:
-            vocal = isolate(x, device)
-            separator.cache_clear()
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            temp = dest.with_suffix(".tmp.wav")
-            sf.write(temp, vocal, RATE, subtype="FLOAT")
-            temp.replace(dest)
+        vocal = cached_isolate(x, device)
+        separator.cache_clear()
         backing = x - vocal
         sf.write(run / "backing.wav", backing, RATE, subtype="FLOAT")
     else:
@@ -97,6 +86,21 @@ def convert(cfg, voice, dry, device):
         result[a:stop] = out
     if result.std() < 1e-5:
         raise ValueError("转换输出静音，请检查人声轨")
+    if cfg.get("articulation"):
+        from ..acoustic.articulation import apply, features
+        from ..acoustic.pitch import Pitch
+
+        print("生成角色辅音与起音", flush=True)
+        clips = features(
+            dry,
+            ROOT / "checkpoints/vec-768-layer-12.onnx",
+            Pitch(b / "rmvpe.onnx"),
+            cfg["shift"],
+            cfg["repair"],
+        )
+        result = apply(
+            result, clips, b, meta, device, clarity=cfg.get("clarity", False)
+        )
     return result
 
 
