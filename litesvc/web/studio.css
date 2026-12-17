@@ -58,3 +58,7 @@ details .fields,details .check{margin-top:18px}
 pre{background:#25253c;color:#e0dcfb;padding:14px;max-height:195px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;border-radius:9px;font-size:12px}
 @media(max-width:800px){.layout{display:block}.local{display:none}.inside{padding:18px}.title{margin:18px 0}.brand{font-size:18px}h1{font-size:21px}.seg button{padding:7px 14px}.pair{column-gap:12px}.bar{height:62px}}
 @media(max-width:420px){.pair{grid-template-columns:1fr}.bar button{font-size:12px}.brand svg{width:30px}nav{gap:15px;padding:0 14px}}
+
+@media(max-width:720px){.title{flex-direction:column;align-items:stretch}.seg{display:grid;grid-template-columns:1fr 1fr}.seg button{padding:8px 4px}}
+
+#coverOptions:not([hidden]),#whisperOption:not([hidden]),#lyricsBox:not([hidden]){display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}

@@ -19,6 +19,82 @@ studio = commands.add_parser("webui")
 studio.add_argument("--port", type=int, default=7860)
 studio.add_argument("--no-browser", action="store_true")
 studio.set_defaults(action=webui)
+
+
+def train_v6(args):
+    from .acoustic.v6_train import train_character
+
+    train_character(args)
+
+
+def convert_v6(args):
+    import torch
+    import soundfile as sf
+    from .acoustic.v6_decode import convert as synthesize_voice
+    from .web.stems import load_audio, lead, RATE
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.set_num_threads(3)
+    torch.manual_seed(51)
+    if args.alignment and not args.lyrics:
+        raise ValueError("--alignment requires --lyrics")
+    if not 0 <= args.retrieval <= 1:
+        raise ValueError("Retrieval strength must be in [0,1]")
+    if args.alignment and (
+        args.alignment.exists() or args.alignment.resolve() == args.output.resolve()
+    ):
+        raise FileExistsError(args.alignment)
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    dry = lead(load_audio(args.source))
+    vocal = synthesize_voice(
+        dry,
+        args.bundle,
+        args.models,
+        device,
+        args.shift,
+        True,
+        args.retrieval,
+        lyrics=args.lyrics,
+        alignment_path=args.alignment,
+        checkpoint=args.checkpoint,
+        voice=args.voice,
+    )
+    if args.output.exists():
+        raise FileExistsError(args.output)
+    sf.write(args.output, vocal, RATE, subtype="PCM_24")
+
+
+v6 = commands.add_parser("train-v6")
+for name in ("manifest", "source", "bundle", "output"):
+    v6.add_argument(name, type=Path)
+v6.add_argument("--models", type=Path, default=Path("checkpoints"))
+v6.add_argument("--steps", type=int, default=320)
+v6.add_argument("--warm", type=int, default=400)
+v6.add_argument("--phone-weight", type=float, default=0.3)
+v6.add_argument("--pitch-weight", type=float, default=0.2)
+v6.add_argument("--energy-weight", type=float, default=0.25)
+v6.add_argument("--ctc-weight", type=float, default=0.04)
+v6.add_argument("--adv-weight", type=float, default=0.015)
+v6.add_argument(
+    "--init", type=Path, help="V6 checkpoint for the same character and split"
+)
+v6.add_argument("--batch-size", type=int, default=2)
+v6.add_argument("--interval", type=int, default=80)
+v6.add_argument("--fusion-lr", type=float, default=0.00035)
+v6.add_argument("--role-lr", type=float, default=0.00012)
+v6.set_defaults(action=train_v6)
+render6 = commands.add_parser("convert-v6")
+for name in ("source", "bundle", "output"):
+    render6.add_argument(name, type=Path)
+render6.add_argument("--lyrics", type=Path)
+render6.add_argument("--alignment", type=Path)
+render6.add_argument("--models", type=Path, default=Path("checkpoints"))
+render6.add_argument("--shift", type=int, default=0, choices=range(-12, 13))
+render6.add_argument("--retrieval", type=float, default=1.0)
+render6.add_argument("--checkpoint", type=Path)
+render6.add_argument("--voice")
+render6.set_defaults(action=convert_v6)
 audit = commands.add_parser("audit")
 audit.add_argument("source", type=Path)
 audit.add_argument("output", type=Path)

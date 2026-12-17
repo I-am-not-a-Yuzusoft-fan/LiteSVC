@@ -12,6 +12,7 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from .library import V6_SETTINGS, V6_EXTRA
 from .library import ROOT, RUNS, files, options, read, save, voices
 
 HERE = Path(__file__).parent
@@ -67,6 +68,32 @@ def start(data):
     return dict(key=key)
 
 
+def lyric_summary(d):
+    messages = []
+    for folder, label in (("cleaned", "训练"), ("cover-lyrics", "翻唱")):
+        records = []
+        for path in (d / folder).rglob("*.json"):
+            try:
+                lines = read(path)["lines"]
+                if isinstance(lines, list):
+                    records.extend(r for r in lines if isinstance(r, dict))
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
+        if records:
+            verified = sum(r.get("timing") == "verified" for r in records)
+            skipped = sum(r.get("status") == "skipped" for r in records)
+            review = sum(r.get("status") == "review" for r in records)
+            timing = (
+                f"，双重验证 {verified} 行"
+                if any("timing" in r for r in records)
+                else ""
+            )
+            messages.append(
+                f"{label}歌词对齐 {len(records) - skipped}/{len(records)} 行{timing}，待复核 {review} 行，跳过 {skipped} 行"
+            )
+    return messages
+
+
 def describe(d):
     cfg = read(d / "request.json")
     with LOCK:
@@ -91,6 +118,7 @@ def describe(d):
         active=active,
         log=text,
         config=cfg,
+        lyric_summary=[] if active else lyric_summary(d),
         results=[f for f in EXPORTS if (d / f).exists() and not active],
         trained=(d / "voice-ready.json").exists(),
     )
@@ -104,8 +132,9 @@ def catalog():
             name=v["name"],
             labels=v["labels"],
             compact=v.get("compact", False),
-            clarity=v.get("clarity", False),
-            articulation=v.get("articulation", False),
+            v6=v.get("v6", False),
+            only6="checkpoint" in v,
+            trainable=v.get("trainable", False),
         )
         for k, v in voices().items()
     ]
@@ -121,6 +150,8 @@ def catalog():
         )
     return dict(
         models=models,
+        v6Settings=V6_SETTINGS,
+        v6Extra=V6_EXTRA,
         songs=[str(p) for p in files(parent / "music")],
         folders=[
             str(p) for p in sorted((parent / "characters").glob("*")) if p.is_dir()
@@ -138,7 +169,7 @@ def api(data):
         return start(data)
     if cmd == "pick":
         kind = data["kind"]
-        if kind not in ("song", "folder"):
+        if kind not in ("song", "folder", "lyrics"):
             raise ValueError("无效选择")
         p = subprocess.run(
             [sys.executable, "-X", "utf8", str(HERE / "picker.py"), kind],

@@ -49,6 +49,28 @@ def publish(key, bundle, diffusion, style=None, labels=()):
         folder.rename(dest)
 
 
+V6_SETTINGS = {
+    "warm": ("融合预热步数", 0, 30000, 400),
+    "joint": ("联合训练步数", 1, 30000, 320),
+    "batch_size": ("联合批大小", 1, 64, 2),
+    "interval": ("验证间隔（步）", 1, 30000, 80),
+    "fusion_lr": ("融合网络学习率", 0.00002, 0.01, 0.00035),
+    "role_lr": ("角色学习率", 0.00002, 0.01, 0.00012),
+    "edge_weight": ("联合音素边界权重", 0.0, 5.0, 0.2),
+    "delta_weight": ("Mel 差分权重", 0.0, 5.0, 0.8),
+    "seed": ("训练随机种子", 0, 2147483647, 51),
+}
+
+
+V6_EXTRA = {
+    "phone_weight": ("音素分类权重", 0.0, 3.0, 0.30),
+    "ctc_weight": ("生成音素 CTC 权重", 0.0, 1.0, 0.04),
+    "adv_weight": ("音素对抗权重", 0.0, 0.3, 0.015),
+    "pitch_weight": ("音高动态权重", 0.0, 3.0, 0.20),
+    "energy_weight": ("能量包络权重", 0.0, 3.0, 0.25),
+}
+
+
 def voices():
     models = {}
     for profile in sorted((ROOT / "model").glob("*/voice.json")):
@@ -81,7 +103,7 @@ def voices():
             ):
                 continue
             if compact:
-                name += " · V3.5 精简包"
+                name += " · 精简包"
             elif name.casefold() != bundle.name.casefold():
                 name += " · " + bundle.name[:15]
             models[bundle.name] = dict(
@@ -91,12 +113,41 @@ def voices():
                 style=style,
                 labels=labels,
                 compact=compact,
-                clarity=(bundle / "consonants.ts").is_file(),
-                articulation=(bundle / "articulation.pt").is_file()
+                v6=(bundle / "v6.pt").is_file()
+                and (bundle / "consonants.ts").is_file()
                 and (ROOT / "checkpoints/vec-768-layer-12.onnx").is_file(),
             )
         except (OSError, ValueError, TypeError, KeyError):
             continue
+    base = models.get("rin")
+    if (
+        base
+        and (base["bundle"] / "consonants.ts").is_file()
+        and (ROOT / "checkpoints/vec-768-layer-12.onnx").is_file()
+    ):
+        base["trainable"] = all(
+            (ROOT / "checkpoints" / f).is_file()
+            for f in ("small.pt", "rmvpe.onnx", "ja/model_q4.onnx")
+        )
+        for path in sorted((ROOT / "model").glob("*/v6-role.json")):
+            try:
+                role = read(path)["voice"]
+                checkpoint = path.with_name("v6.pt")
+                if (
+                    isinstance(role, str)
+                    and checkpoint.is_file()
+                    and path.parent.name not in models
+                ):
+                    models[path.parent.name] = dict(
+                        name=role + " · " + path.parent.name[-6:],
+                        role=role,
+                        bundle=base["bundle"],
+                        checkpoint=checkpoint,
+                        labels=[],
+                        v6=True,
+                    )
+            except (ValueError, OSError, KeyError, TypeError):
+                continue
     return models
 
 
@@ -109,7 +160,7 @@ def options(data, models):
         "cover",
         "preview",
         "split",
-    ) or version not in ("3.5", "3.6", "4"):
+    ) or version not in ("3.6", "6"):
         raise ValueError("未知任务或版本")
     cfg = dict(action=action, version=version)
     for name, low, high, default in [
@@ -142,8 +193,63 @@ def options(data, models):
         if not source.is_file() or source.suffix.lower() not in AUDIO:
             raise ValueError("请选择有效音频")
         cfg["source"] = str(source)
-    if version == "4" and action in ("train", "pipeline"):
-        raise ValueError("V4 需要先训练基础角色并配置清晰度解码器")
+    if (
+        version == "6"
+        and action in ("cover", "preview", "pipeline")
+        and data.get("cover_align", True) is True
+    ):
+        cfg["cover_align"] = True
+        selected = data.get("lyrics", "").strip()
+        lyrics = Path(selected).resolve() if selected else None
+        if not selected and data.get("cover_sidecar") is True:
+            found = [
+                source.with_suffix(ext)
+                for ext in (".lrc", ".lab", ".txt")
+                if source.with_suffix(ext).is_file()
+            ]
+            if len(found) > 1:
+                raise ValueError("目标歌曲有多份同名歌词，请指定其中一份")
+            if found:
+                lyrics = found[0]
+                cfg["cover_sidecar"] = True
+        if lyrics is not None:
+            if not lyrics.is_file() or lyrics.suffix.lower() not in {
+                ".txt",
+                ".lab",
+                ".lrc",
+            }:
+                raise ValueError("请提供 TXT、LAB 或 LRC 歌词文件")
+            cfg["lyrics"] = str(lyrics)
+            cfg["cover_clean"] = (
+                lyrics.suffix.lower() == ".lrc"
+                and data.get("cover_clean", True) is True
+            )
+            cfg["cover_sync"] = (
+                cfg["cover_clean"] and data.get("cover_sync", True) is True
+            )
+        elif data.get("cover_auto") is True:
+            cfg["cover_auto"] = True
+        if (lyrics or cfg.get("cover_auto")) and not (
+            ROOT / "checkpoints/ja/model_q4.onnx"
+        ).is_file():
+            raise ValueError("歌词对齐需要日语 CTC 模型")
+    if version == "6" and action in ("train", "pipeline"):
+        if not models.get("rin", {}).get("trainable"):
+            raise ValueError(
+                "训练需要 Rin 解码器、Whisper、RMVPE、ContentVec 和日语 CTC"
+            )
+        cfg["sidecars"] = bool(data.get("sidecars", False))
+        cfg["clean_lrc"] = cfg["sidecars"] and data.get("clean_lrc", True) is True
+        cfg["sync_lyrics"] = cfg["clean_lrc"] and data.get("sync_lyrics", True) is True
+        cfg["auto_lyrics"] = cfg["sidecars"] and data.get("auto_lyrics") is True
+        cfg["v6_settings"] = {}
+        settings = {**V6_SETTINGS, **V6_EXTRA}
+        for key, (title, low, high, default) in settings.items():
+            raw = data.get(key, default)
+            value = type(default)(raw)
+            if not low <= value <= high or float(raw) != value:
+                raise ValueError("参数超出范围 " + title)
+            cfg["v6_settings"][key] = value
     if action in ("train", "pipeline"):
         folder = data["folder"].strip()
         role = data["role"].strip()
@@ -169,14 +275,10 @@ def options(data, models):
         label = data.get("label", "") if version == "3.6" else ""
         if label and label not in models[key]["labels"]:
             raise ValueError("声线与当前模型不匹配")
-        if version == "4" and action in (
-            "cover",
-            "preview",
-        ):
-            if not models[key].get("articulation") or not models[key].get("clarity"):
-                raise ValueError("V4 需要同角色咬字模型、ContentVec 和清晰度解码器")
-            cfg["clarity"] = True
-            cfg["articulation"] = True
+        if version == "6" and not models[key].get("v6"):
+            raise ValueError("请选择完整的 V6 角色")
+        if version == "3.6" and models[key].get("checkpoint"):
+            raise ValueError("请选择 V3.6 角色")
         cfg.update(model=key, label=label)
         if models[key].get("compact"):
             cfg["retrieve"] = 0.0

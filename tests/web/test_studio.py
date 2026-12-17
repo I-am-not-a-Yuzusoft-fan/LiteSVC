@@ -21,22 +21,180 @@ class Studio(unittest.TestCase):
         )
         self.models = {"test": dict(labels=["03", "07"])}
 
-    def test_v4_requires_clarity(self):
-        self.cfg.update(version="4", label="")
+    def test_v6_only_with_trained_character(self):
+        self.cfg.update(version="6")
         with self.assertRaises(ValueError):
             library.options(self.cfg, self.models)
-        self.models["test"]["articulation"] = True
+        self.models["test"]["v6"] = True
+        cfg = library.options(self.cfg, self.models)
+        self.assertEqual(cfg["label"], "")
+        self.assertNotIn("directEdges", cfg)
+        self.cfg.update(action="pipeline")
         with self.assertRaises(ValueError):
             library.options(self.cfg, self.models)
-        self.models["test"]["clarity"] = True
-        self.assertTrue(library.options(self.cfg, self.models)["clarity"])
-        self.assertTrue(library.options(self.cfg, self.models)["articulation"])
-        self.cfg.update(version="3.6", clarity=True)
-        self.assertNotIn("clarity", library.options(self.cfg, self.models))
+
+    def test_removed_versions_rejected(self):
+        for old in ("3.5", "4", "4.1", "5", "5.1"):
+            with self.subTest(version=old), self.assertRaises(ValueError):
+                library.options(dict(self.cfg, version=old), self.models)
+
+    def test_v6_training(self):
+        self.cfg.update(
+            version="6",
+            action="pipeline",
+            folder=str(self.root),
+            role="new",
+            kind="dry",
+            joint="123",
+            fusion_lr="0.0004",
+        )
+        models = {"rin": {"trainable": True}}
+        cfg = library.options(self.cfg, models)
+        self.assertEqual(cfg["v6_settings"]["joint"], 123)
+        self.assertEqual(cfg["v6_settings"]["fusion_lr"], 0.0004)
+        self.assertEqual(cfg["v6_settings"]["warm"], 400)
+        for key, value in [("interval", 0), ("batch_size", 1.5), ("role_lr", "nan")]:
+            with self.assertRaises(ValueError):
+                library.options({**self.cfg, key: value}, models)
+
+    def test_v6_role_is_separate_from_base(self):
+        base = self.root / "model/rin"
+        role = self.root / "model/new"
+        role.mkdir(parents=True)
+        base.mkdir()
+        library.save(base / "voice.json", dict(model="nsf-v1", voice="Rin"))
+        for name in (
+            "best.pt",
+            "bank.pt",
+            "diffusion.pt",
+            "rmvpe.onnx",
+            "small.pt",
+            "vocoder.oudep",
+            "consonants.ts",
+        ):
+            (base / name).touch()
+        (self.root / "checkpoints").mkdir()
+        (self.root / "checkpoints/vec-768-layer-12.onnx").touch()
+        library.save(role / "v6-role.json", dict(voice="New"))
+        with patch.object(library, "ROOT", self.root):
+            self.assertNotIn("new", library.voices())
+            (role / "v6.pt").touch()
+            models = library.voices()
+        self.assertEqual(models["new"]["checkpoint"], role / "v6.pt")
+        self.assertEqual(models["new"]["bundle"], base)
+        self.cfg.update(model="new", label="")
+        with self.assertRaises(ValueError):
+            library.options(self.cfg, models)
+        self.cfg.update(version="6")
+        self.assertEqual(library.options(self.cfg, models)["model"], "new")
+
+    def test_v6_lyrics_and_training_options(self):
+        self.cfg.update(version="6")
+        self.models["test"]["v5"] = True
+        with self.assertRaises(ValueError):
+            library.options(self.cfg, self.models)
+        self.models["test"]["v6"] = True
+        lyrics = self.root / "song.lrc"
+        lyrics.write_text("[00:01.00]いま", encoding="utf8")
+        self.cfg.update(lyrics=str(lyrics))
+        with patch.object(library, "ROOT", self.root):
+            with self.assertRaises(ValueError):
+                library.options(self.cfg, self.models)
+            ctc = self.root / "checkpoints/ja/model_q4.onnx"
+            ctc.parent.mkdir(parents=True)
+            ctc.touch()
+            cfg = library.options(self.cfg, self.models)
+            self.assertEqual(cfg["lyrics"], str(lyrics.resolve()))
+        self.cfg.update(
+            action="train",
+            folder=str(self.root),
+            role="new",
+            kind="dry",
+            sidecars=True,
+            auto_lyrics=True,
+            adv_weight="0.012",
+        )
+        cfg = library.options(self.cfg, {"rin": {"trainable": True}})
+        self.assertTrue(cfg["sidecars"])
+        self.assertTrue(cfg["auto_lyrics"])
+        self.assertTrue(cfg["clean_lrc"])
+        self.assertTrue(cfg["sync_lyrics"])
+        for opt in ({"sidecars": False}, {"clean_lrc": False}):
+            self.assertFalse(
+                library.options({**self.cfg, **opt}, {"rin": {"trainable": True}})[
+                    "clean_lrc"
+                ]
+            )
+        self.assertEqual(cfg["v6_settings"]["adv_weight"], 0.012)
+        self.assertNotIn("lyrics", cfg)
+        with self.assertRaises(ValueError):
+            library.options(
+                {**self.cfg, "ctc_weight": "-1"}, {"rin": {"trainable": True}}
+            )
+
+    def test_cover_and_training_lyrics_are_independent(self):
+        self.models["test"]["v6"] = True
+        ctc = self.root / "checkpoints/ja/model_q4.onnx"
+        ctc.parent.mkdir(parents=True)
+        ctc.touch()
+        lrc = Path(self.cfg["source"]).with_suffix(".lrc")
+        lrc.touch()
+        opts = dict(self.cfg, version="6", cover_sidecar=True, cover_auto=True)
+        with patch.object(library, "ROOT", self.root):
+            cfg = library.options(opts, self.models)
+            self.assertEqual(Path(cfg["lyrics"]), lrc)
+            self.assertTrue(cfg["cover_sync"] and cfg["cover_sidecar"])
+            self.assertNotIn("cover_auto", cfg)
+            cfg = library.options(dict(opts, cover_align=False), self.models)
+            self.assertNotIn("lyrics", cfg)
+            self.assertNotIn("cover_auto", cfg)
+            lab = lrc.with_suffix(".lab")
+            lab.touch()
+            with self.assertRaises(ValueError):
+                library.options(opts, self.models)
+            cfg = library.options(dict(opts, lyrics=str(lab)), self.models)
+            self.assertFalse(cfg["cover_sync"])
+            self.assertNotIn("cover_sidecar", cfg)
+            cfg = library.options(
+                dict(
+                    opts,
+                    action="pipeline",
+                    lyrics=str(lrc),
+                    sidecars=True,
+                    sync_lyrics=False,
+                    kind="song",
+                    role="a",
+                    folder=str(self.root),
+                ),
+                {"rin": {"trainable": True}},
+            )
+            self.assertTrue(cfg["cover_sync"])
+            self.assertFalse(cfg["sync_lyrics"])
+            cfg = library.options(
+                dict(opts, action="preview", cover_sidecar=False), self.models
+            )
+            self.assertTrue(cfg["cover_auto"])
+
+    def test_lyric_summary(self):
+        for name in ["cleaned", "cover-lyrics"]:
+            folder = self.root / name
+            folder.mkdir()
+            library.save(
+                folder / "result.json",
+                dict(
+                    lines=[
+                        dict(status="review", timing="verified"),
+                        dict(status="skipped"),
+                    ]
+                ),
+            )
+        items = server.lyric_summary(self.root)
+        self.assertEqual(len(items), 2)
+        self.assertTrue(all("1/2" in i and "跳过 1" in i for i in items))
 
     def test_versions(self):
         self.assertEqual(library.options(self.cfg, self.models)["label"], "03")
-        self.cfg.update(version="3.5", vocal="0.5")
+        self.cfg.update(label="", vocal="0.5")
         cfg = library.options(self.cfg, self.models)
         self.assertEqual(cfg["label"], "")
         self.assertEqual(cfg["vocal"], 0.5)
@@ -92,7 +250,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(library.options(self.cfg, self.models)["group"], "none")
         self.cfg.update(kind="song")
         self.assertEqual(library.options(self.cfg, self.models)["group"], "file")
-        self.cfg.update(version="3.5")
+        self.cfg.update(group="none")
         self.assertEqual(library.options(self.cfg, self.models)["group"], "none")
 
     def test_invalid_controls(self):
