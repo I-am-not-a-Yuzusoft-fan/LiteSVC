@@ -2,6 +2,8 @@
 
 import hashlib
 import sys
+from tempfile import TemporaryDirectory
+from pathlib import Path
 from functools import lru_cache
 import numpy as np
 import soundfile as sf
@@ -87,3 +89,35 @@ def lead(x):
     from litesvc.acoustic.singing import focus_lead
 
     return focus_lead(x, RATE) if (x[:, 0] != x[:, 1]).any() else x[:, 0].copy()
+
+
+TRACK_CACHE = ROOT / "cache/webui/tracks"
+
+
+def cached_isolate(x, device):
+    """Share BS317 vocal stems between training, preview and full conversion."""
+    digest = hashlib.sha256(b"BS317-1")
+    digest.update(np.ascontiguousarray(x))
+    dest = TRACK_CACHE / (digest.hexdigest() + ".wav")
+    if dest.is_file():
+        try:
+            with sf.SoundFile(dest) as f:
+                if (f.samplerate, f.channels, f.frames, f.subtype) == (
+                    RATE,
+                    2,
+                    len(x),
+                    "FLOAT",
+                ):
+                    vocal = f.read(dtype="float32")
+                    if vocal.shape == x.shape and np.isfinite(vocal).all():
+                        print("复用分轨缓存", flush=True)
+                        return vocal
+        except (OSError, RuntimeError):
+            pass
+    vocal = isolate(x, device)
+    TRACK_CACHE.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=TRACK_CACHE) as tmp:
+        path = Path(tmp) / "vocal.wav"
+        sf.write(path, vocal, RATE, subtype="FLOAT")
+        path.replace(dest)
+    return vocal
