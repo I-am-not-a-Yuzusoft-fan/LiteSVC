@@ -27,12 +27,20 @@ class Pitch:
             power=1,
         )
 
-    def __call__(self, audio, time, threshold):
+    def salience(self, audio):
         mel = self.mel(audio).clamp_min(1e-5).log().numpy()
         n = (len(audio) + 159) // 160
         x = np.pad(mel, ((0, 0), (0, -mel.shape[1] % 32)))
         name = self.session.get_inputs()[0].name
-        scores = self.session.run(None, {name: x[None]})[0][0, :n]
+        return self.session.run(None, {name: x[None]})[0][0, :n]
+
+    def __call__(self, audio, time, threshold):
+        scores = self.salience(audio)
+        return self.decode(scores, time, threshold)
+
+    @staticmethod
+    def decode(scores, time, threshold):
+        n = len(scores)
         # Weighted average over +/- four 20-cent bins around the peak.
         bins = np.arange(scores.shape[1])
         local = np.where(abs(bins - scores.argmax(1)[:, None]) <= 4, scores, 0)
@@ -40,6 +48,11 @@ class Pitch:
             local.sum(1), 1e-9
         )
         nearest = np.minimum(np.rint(time * 100).astype(int), n - 1)
-        voiced = scores.max(1)[nearest] > threshold
+        confidence = scores.max(1)[nearest]
+        voiced = confidence > threshold
         f0 = np.where(voiced, 10 * 2 ** (cents[nearest] / 1200), 0)
-        return dict(f0=f0.astype("float32"), voiced=voiced)
+        return dict(
+            f0=f0.astype("float32"),
+            voiced=voiced,
+            confidence=confidence.astype("float32"),
+        )

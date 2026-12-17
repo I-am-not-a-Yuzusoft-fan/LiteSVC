@@ -6,7 +6,7 @@
 <header><div class="wrap bar"><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#563fce"/><path d="M8 16v4m5-10v16m5-20v24m5-18v12m5-9v6" stroke="white" stroke-linecap="round" stroke-width="2.6"/></svg>LiteSVC <span>Studio</span></div>
 <div class="local"><i></i>本地工作区</div><button id="refresh">刷新列表</button></div></header>
 <main class="wrap">
-<div class="title"><h1>翻唱工作室</h1><div class="seg" id="versions"><button data-v="3.5">V3.5</button><button data-v="3.6" class="active">V3.6</button><button data-v="4">V4 清晰度</button></div></div>
+<div class="title"><h1>翻唱工作室</h1><div class="seg" id="versions"><button data-v="6" class="active">V6 旋律与咬字</button><button data-v="3.6">V3.6</button></div></div>
 <div class="layout"><div>
 <section><nav><button class="active" id="existing">使用已有模型</button><button id="newVoice">训练新角色</button></nav>
 <div class="inside">
@@ -16,11 +16,25 @@
 <label>训练样本文件夹</label><div class="file"><input id="folder" list="folders" aria-label="训练样本文件夹" placeholder="选择文件夹或粘贴路径"><button id="pickFolder">浏览…</button></div><datalist id="folders"></datalist>
 <div id="groupBox" hidden><label>声线分组<select id="group"><option value="none">不分组</option><option value="folder">每个子目录一种声线</option><option value="file">每首歌一种声线</option></select></label>
 <p>至少两组，每组至少 4 个有效片段。一键翻唱默认用排序后的第一组，训练后可切换。</p></div>
-<details><summary>训练设置</summary><div class="pair fields">
+<div id="trainControls" hidden><p id="baseHint"></p>
+<div class="pair fields" id="trainFields"></div>
+<div id="v6Train" hidden>
+<label class="check"><input type="checkbox" id="sidecars">读取同名歌词，强制对齐音素</label>
+<div id="whisperOption" hidden>
+<label class="check"><input type="checkbox" id="cleanLrc" checked>自动清洗中日双语 LRC</label>
+<label class="check"><input type="checkbox" id="syncLyrics" checked>Whisper 交叉验证并校正歌词时间戳</label>
+<p>按唱词顺序和音素峰值校时。同名歌词明显不符时，在同目录查找更匹配的 LRC。结果只写入任务目录。</p>
+<p>优先保留日语唱词，去除翻译和署名。原歌词不变，清洗副本、音素时间与复核记录保存在任务目录的 cleaned 文件夹。</p><label class="check"><input type="checkbox" id="autoLyrics">用本地 Whisper 补全缺失的日语歌词</label>
+<p>在训练音频旁新建同名 LRC，不覆盖已有文件。自动转写按低权重训练，建议先核对读音。</p></div>
+<p>支持日语 TXT、带时间的 LRC 或音素 LAB（可逐行填写起始秒、结束秒、音素）。先对齐完整录音，再切片。没有同名文件的样本使用弱监督。</p>
+<details><summary>V6 音素与动态损失</summary><div class="pair fields" id="v6Fields"></div></details></div>
+<p>每次验证比较综合损失，自动保存最佳角色。训练步数越多耗时越长，显存不足时可减小批大小。</p>
+<button type="button" class="text" id="resetV6">恢复训练默认值</button></div>
+<details open><summary>样本与训练设置</summary><div class="pair fields" id="legacySteps">
 <label>声学步数<input type="number" min="1" max="30000" id="steps" value="3000"></label>
 <label>浅扩散步数<input type="number" min="1" max="10000" id="diffSteps" value="1400"></label>
-<label>声线步数<input type="number" min="1" max="10000" id="styleSteps" value="900"></label>
-<label>最大片段数<input type="number" min="8" max="5000" id="limit" value="160"></label></div>
+<label>声线步数<input type="number" min="1" max="10000" id="styleSteps" value="900"></label></div>
+<label>最大片段数<input type="number" min="8" max="5000" id="limit" value="160"></label>
 <label class="check"><input type="checkbox" checked id="expand">音域扩展 · 95% 通过，最多尝试 3 次</label></details>
 <button data-action="train">仅训练并保存模型</button></div>
 </div></section>
@@ -29,10 +43,22 @@
 <div class="file"><select id="songs" aria-label="目标歌曲"></select><button id="pickSong">浏览…</button></div>
 <input id="source" aria-label="曲目路径" placeholder="也可粘贴本机音频路径">
 <div class="between"><label class="check"><input id="separate" type="checkbox" checked>自动分离人声与伴奏</label><button class="text" data-action="split">仅分轨</button></div>
+<div id="lyricsBox" hidden>
+<label class="check"><input type="checkbox" id="coverAlign" checked>目标歌曲 · 强制音素对齐</label>
+<div id="coverOptions">
+<label for="lyrics">指定歌词（可选）</label>
+<div class="file"><input id="lyrics" placeholder="日语 TXT / LRC 或音素 LAB 路径"><button id="pickLyrics">浏览…</button></div>
+<label class="check"><input type="checkbox" id="coverSidecar" checked>未指定时读取歌曲同名歌词</label>
+<label class="check"><input type="checkbox" id="coverClean" checked>自动清洗中日双语 LRC</label>
+<label class="check"><input type="checkbox" id="coverSync" checked>Whisper 交叉验证并校正歌词时间戳</label>
+<label class="check"><input type="checkbox" id="coverAuto">无歌词时用 Whisper 转写日语并对齐</label>
+<p id="coverHint"></p>
+<p>带歌词试听先处理整曲。音素时间见任务目录的 alignment.tsv，校时副本与复核记录保存在 cover-lyrics 文件夹。原文件不变。</p>
+</div></div>
 <p id="songHint">支持 MP3、WAV、FLAC 和 OGG。已是干声时可取消分轨。</p></section>
 <section class="inside"><div class="between"><h2>翻唱参数</h2><button class="text" id="reset">恢复默认</button></div>
 <div id="primary" class="pair fields"></div>
-<details id="advanced"><summary>浅扩散与声线细节</summary><div class="pair fields" id="extra"></div>
+<details id="advanced"><summary>高级翻唱设置</summary><div class="pair fields" id="extra"></div>
 <div class="pair fields" id="styleControls"></div>
 <label class="check"><input type="checkbox" checked id="repair">修复异常八度跳变</label></details>
 </section></div>
@@ -42,7 +68,7 @@
 <button class="main" id="launch">生成完整翻唱</button><button id="stop" hidden>停止当前任务</button>
 <div id="message" role="alert"></div>
 <div id="output" hidden><div class="between"><h3>试听与下载</h3><button class="text" id="open">打开目录</button></div>
-<p id="take"></p>
+<p id="take"></p><div id="lyricSummary" hidden></div>
 <select id="track" aria-label="选择音轨"></select><audio controls id="player" preload="metadata"></audio>
 <div id="links"></div><button id="reuse">套用此任务参数</button><p id="path"></p></div>
 <details id="logs"><summary>运行日志</summary><pre id="log">暂无任务</pre></details>

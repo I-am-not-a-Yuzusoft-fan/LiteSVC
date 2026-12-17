@@ -21,6 +21,23 @@ def candidates(cfg, run, device):
     paths = files(folder)
     if not paths:
         raise ValueError("样本文件夹没有支持的音频")
+    transcripts = None
+    if cfg.get("sidecars"):
+        from .transcripts import Transcripts
+
+        generate = cfg.get("auto_lyrics", False)
+        if generate and len({p.with_suffix("") for p in paths}) != len(paths):
+            raise ValueError(
+                "同一目录存在同名的不同格式音频，请先区分文件名再自动生成歌词"
+            )
+        transcripts = Transcripts(
+            MODELS,
+            device,
+            generate,
+            clean_dir=run / "cleaned" if cfg.get("clean_lrc", True) else None,
+            root=folder,
+            sync_lyrics=cfg.get("sync_lyrics", True),
+        )
     random.Random(36).shuffle(paths)
     groups = cfg["group"]
     seen = set()
@@ -42,6 +59,7 @@ def candidates(cfg, run, device):
         x = load_audio(p)
         if cfg["kind"] == "song":
             x = cached_isolate(x, device)
+        song_guide = transcripts.guide(p, lead(x)) if transcripts else None
         count = 0
         for a in range(0, len(x), 7 * RATE):
             if len(clips) >= cfg["limit"] or count >= max(
@@ -79,6 +97,11 @@ def candidates(cfg, run, device):
                     f=f,
                 )
             )
+            if song_guide is not None:
+                start = a // 441
+                guide = song_guide[start : start + len(y) // 441]
+                if guide[:, 1].any():
+                    clips[-1]["guide"] = guide.clone()
             count += 1
             seen.add(digest)
     separator.cache_clear()
@@ -166,7 +189,53 @@ def prepare(cfg, run, device):
     )
 
 
+def train_character(cfg, run, device):
+    from tempfile import TemporaryDirectory
+    from ..acoustic import v6_data
+
+    from ..acoustic.v6_train import fit
+
+    clips = candidates(cfg, run, device)
+    partition(clips)
+    manifest = run / "samples.json"
+    with TemporaryDirectory(dir=run) as tmp:
+        folder = Path(tmp)
+        for row in clips:
+            row["name"] = row["digest"] + ".wav"
+            sf.write(folder / row["name"], row.pop("y"), RATE, subtype="FLOAT")
+            row.pop("f")
+            if "guide" in row:
+                torch.save(row.pop("guide"), folder / (row["name"] + ".guide"))
+                row["aligned"] = True
+        save(manifest, clips)
+        print("提取 Whisper、ContentVec 与音素边界", len(clips), "段", flush=True)
+        v6_data.prepare(manifest, folder, MODELS, folder / "features", device)
+        settings = cfg["v6_settings"].copy()
+        steps = settings.pop("joint")
+        print("V6", "融合预热、联合训练与验证", steps, "步", flush=True)
+        stage = folder / "role"
+        stage.mkdir()
+        fit(
+            folder / "features",
+            ROOT / "model/rin",
+            stage / "v6.pt",
+            device,
+            steps,
+            voice=cfg["role"],
+            **settings,
+        )
+        if not (stage / "v6.pt").is_file():
+            raise ValueError("验证未产生有效权重")
+        shutil.copyfile(stage / "v6.json", run / "v6.json")
+        save(stage / "v6-role.json", dict(voice=cfg["role"]))
+        stage.rename(ROOT / "model" / run.name)
+    save(run / "voice-ready.json", dict(name=cfg["role"], labels=[]))
+    return []
+
+
 def train(cfg, run, device):
+    if cfg["version"] == "6":
+        return train_character(cfg, run, device)
     base = run / "base"
     model = run / "range"
     name = cfg["role"]

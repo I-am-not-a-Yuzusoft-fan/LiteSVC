@@ -15,7 +15,7 @@ def session(path):
     return ort.InferenceSession(str(path), cfg, providers=["CPUExecutionProvider"])
 
 
-def recognize(audio, path):
+def phone_logits(audio, path):
     encoder = session(path)
     x = np.asarray(audio, dtype=np.float32)
     x = (x - x.mean()) / max(float(x.std()), 1e-5)
@@ -25,7 +25,11 @@ def recognize(audio, path):
         else x[None]
         for i in encoder.get_inputs()
     }
-    logits = encoder.run(None, feeds)[0][0]
+    return encoder.run(None, feeds)[0][0]
+
+
+def recognize(audio, path):
+    logits = phone_logits(audio, path)
     labels = logits.argmax(1)
     peaks = np.flatnonzero((labels >= 4) & (labels != np.r_[-1, labels[:-1]]))
     return (peaks * 320 + 200) / 16000, labels[peaks]

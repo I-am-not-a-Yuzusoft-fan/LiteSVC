@@ -61,6 +61,36 @@ def inputs(c, f, bank, skip=None):
     return torch.lerp(a, b, (0.22 + 0.33 * (f > 0).float())[:, None])
 
 
+def diction_units(content, f, retrieved):
+    """Keep fast phonetic detail and transfer only slow, voiced retrieval offsets."""
+    raw = F.interpolate(content.T[None], size=len(f), mode="nearest")[0].T
+    # Measure changes before repeating frames at the decoder rate.
+    change = 1 - F.cosine_similarity(content[1:], content[:-1])
+    edge = torch.maximum(F.pad(change, (1, 0)), F.pad(change, (0, 1)))
+    edge = F.interpolate(edge[None, None], size=len(f), mode="nearest")
+    stable = (f > 0).float() * (1 - 3 * edge).clamp(0, 1)
+    gate = F.avg_pool1d(stable, 9, 1, 4, count_include_pad=False)
+    offset = F.avg_pool1d((retrieved - raw).T[None], 9, 1, 4, count_include_pad=False)
+    return raw + (offset * gate * stable)[0].T
+
+
+def transition_weight(content, f):
+    """Find changes in articulation independently of note pitch."""
+    # ContentVec frames are 20 ms apart. Compare across the centre frame.
+    context = F.pad(content.T[None], (1, 1), mode="replicate")[0].T
+    distance = 1 - F.cosine_similarity(context[:-2], context[2:])
+    change = ((distance - 0.12) / 0.36).clamp(0, 1)
+    change = F.interpolate(
+        change[None, None], size=len(f), mode="linear", align_corners=False
+    )
+    # Briefly favour the direct decoder on either side of a voicing break.
+    boundary = F.pad((f > 0).float().diff().abs(), (1, 0))
+    boundary = F.max_pool1d(boundary[None, None], 5, 1, 2)
+    return F.avg_pool1d(
+        torch.maximum(change, boundary), 5, 1, 2, count_include_pad=False
+    )[0, 0]
+
+
 def spectrum(y):
     w = torch.hann_window(1024, device=y.device)
     z = torch.stft(y, 1024, HOP, window=w, return_complex=True)
@@ -153,7 +183,7 @@ def restore(y, pred, f, strength, aux=None):
     )
 
 
-def clarity_first(y, pred, f, aux):
+def clarity_first(y, pred, f, aux, transition=None):
     """Keep one coherent NSF phase through consonants and voiced transitions."""
     if len(y) < 1024 or not len(f):
         return y
@@ -181,6 +211,8 @@ def clarity_first(y, pred, f, aux):
     colour = smooth(main - secondary, 9).clamp(-0.85, 0.85)
     target = (align(pred) - secondary).clamp(-0.7, 0.7)
     correction = 0.48 * voiced * colour + 0.18 * target
+    if transition is not None:
+        correction *= 1 - 0.85 * align(transition)[:, None]
     hz = torch.arange(len(z), device=y.device) * RATE / 1024
     band = ((hz - 160) / 340).clamp(0, 1) * ((5500 - hz) / 2500).clamp(0, 1)
     response = (F.normalize(fb, p=1, dim=1) @ correction.T) * band[:, None]
@@ -207,10 +239,9 @@ def join_at_rest(left, right):
 
 
 @torch.inference_mode()
-def apply(
-    y, clips, bundle, meta, device, strength=1.0, *, clarity=False, literal=False
-):
+def apply(y, clips, bundle, meta, device, *, repair=True, direct_edges=True):
     import numpy as np
+    from .singing import steady_notes
 
     weights = torch.load(
         bundle / "articulation.pt", weights_only=True, map_location="cpu"
@@ -224,87 +255,150 @@ def apply(
     model.load_state_dict(weights["weights"])
     model = model.eval().to(device)
     bank = weights["bank"].to(device).float()
-    decoder = None
-    if (bundle / "consonants.ts").is_file():
-        from .features import verify
+    from .features import verify
 
-        verify(bundle / "consonants.ts", CONSONANT_SHA)
-        with (bundle / "consonants.ts").open("rb") as stream:
-            decoder = torch.jit.load(stream, map_location=device).eval()
-    if clarity and decoder is None:
-        raise ValueError("Clarity mode requires the auxiliary decoder")
+    verify(bundle / "consonants.ts", CONSONANT_SHA)
+    with (bundle / "consonants.ts").open("rb") as stream:
+        decoder = torch.jit.load(stream, map_location=device).eval()
     result = np.zeros_like(y)
+    sustain = np.zeros(len(y) // HOP + 1, dtype=np.float32)
+    transitions = np.zeros_like(sustain)
     end = 0
     for offset, size, c, f in clips:
         x = torch.as_tensor(y[offset : offset + size], device=device)
-        f = f.to(device)
+        # Use the same contour for the pitch embedding and NSF excitation.
+        contour, hold = steady_notes(f.cpu().numpy(), repair)
+        f = torch.from_numpy(contour).to(device)
+        start = offset // HOP
+        mask = sustain[start : start + len(hold)]
+        np.maximum(mask, hold[: len(mask)], out=mask)
         if size < 1024 or not len(f) or not len(c):
             part = x.cpu().numpy().copy()
         else:
-            if literal:
-                u = F.interpolate(
-                    c.to(device).float().T[None], size=len(f), mode="nearest"
-                )[0].T
-            else:
-                u = inputs(c.to(device).float(), f, bank)
+            content = c.to(device).float()
+            u = inputs(content, f, bank)
             pred = model(u[None], f[None])[0]
-            aux = None
-            if clarity:
-                aux = generate(decoder, u, f)
-            elif decoder is not None:
-                # Limit the decoder's attention memory on long phrases.
-                chunks = []
-                for j in range(0, len(f), 400):
-                    a = max(0, j - 32)
-                    end_frame = min(j + 432, len(f))
-                    w = generate(decoder, u[a:end_frame], f[a:end_frame])
-                    if j:
-                        k = 16 * HOP
-                        fade = torch.linspace(0, 1, k, device=device)
-                        chunks[-1][-k:] = torch.lerp(
-                            chunks[-1][-k:], w[(j - a) * HOP - k : (j - a) * HOP], fade
-                        )
-                    chunks.append(w[(j - a) * HOP : (j - a + 400) * HOP].clone())
-                aux = torch.cat(chunks)
-            audio = (
-                clarity_first(x, pred, f, aux)
-                if clarity
-                else restore(x, pred, f, strength, aux)
+            edge = (
+                transition_weight(content, f) if direct_edges else torch.zeros_like(f)
             )
-            part = audio.cpu().numpy()
+            # Preserve the same decoder phase throughout. At boundaries use
+            # frame-local retrieval instead of pooling across adjacent phones.
+            units = torch.lerp(diction_units(content, f, u), u, edge[:, None])
+            aux = generate(decoder, units, f)
+            part = clarity_first(x, pred, f, aux, edge).cpu().numpy()
+            region = transitions[start : start + len(edge)]
+            np.maximum(region, edge.cpu().numpy()[: len(region)], out=region)
         overlap = max(0, min(end - offset, size))
-        if overlap and clarity:
+        if overlap:
             join_at_rest(result[offset : offset + overlap], part[:overlap])
-        elif overlap:
-            ramp = np.linspace(0, 1, overlap)
-            part[:overlap] = (
-                result[offset : offset + overlap] * (1 - ramp) + part[:overlap] * ramp
-            )
         result[offset : offset + size] = part
         end = offset + size
     if end != len(y) or not np.isfinite(result).all():
         raise ValueError("Incomplete articulation output")
-    return result / max(1.0, abs(result).max() / 0.97)
+    result = result / max(1.0, abs(result).max() / 0.97)
+    return fuse_diction(y, result, sustain, transitions)
 
 
-def features(dry, path, tracker, semitones=0, repair=True):
+def envelope_decoder(base, carrier, sustain=None, transition=None):
+    """Transfer slow spectral envelopes without summing two different phases."""
+    window = torch.hann_window(1024, device=base.device)
+    reference, voice = torch.stft(
+        torch.stack([base, carrier]), 1024, HOP, window=window, return_complex=True
+    )
+
+    def envelope(z):
+        # Average over five bins and 30 ms to avoid matching individual partials.
+        return F.avg_pool2d(
+            z.abs()[None, None].square(), (5, 3), 1, (2, 1), count_include_pad=False
+        )[0, 0].sqrt()
+
+    def level(z):
+        return F.avg_pool1d(
+            z.abs().square().sum(0)[None, None], 11, 1, 5, count_include_pad=False
+        )[0].sqrt()
+
+    hz = torch.arange(len(voice), device=base.device)[:, None] * RATE / 1024
+    # Keep V4 above 5.4 kHz and taper the contribution of V3.6 from 3.6 kHz.
+    band = ((5400 - hz) / 1800).clamp(0, 1)
+    ratio = envelope(reference) / (envelope(voice) + 0.001)
+    ratio = ratio * level(voice) / (level(reference) + 0.01)
+    log_gain = ratio.clamp(0.18, 5).log() * (0.88 * band)
+    if sustain is not None:
+        # Moving harmonics crossing bins in the two decoders can modulate
+        # the gain. Stabilize the transfer, leaving carrier phase untouched.
+        smooth = F.avg_pool1d(log_gain[None], 13, 1, 6, count_include_pad=False)[0]
+        log_gain = torch.lerp(log_gain, smooth, 0.85 * sustain)
+    if transition is not None:
+        log_gain *= 1 - 0.9 * transition
+    return torch.istft(
+        voice * log_gain.exp(), 1024, HOP, window=window, length=len(base)
+    )
+
+
+def fuse_diction(base, carrier, sustain=None, transitions=None):
+    """Run the two-branch decoder with bounded memory on full songs."""
     import numpy as np
+    from .phones import presence
+
+    if len(base) != len(carrier):
+        raise ValueError("Diction branches must have the same length")
+    if len(base) < 1024:
+        return carrier
+    result = np.zeros_like(base)
+    end = 0
+    for i in range(0, len(base), 10 * RATE):
+        start = max(0, i - RATE)
+        stop = min(len(base), i + 11 * RATE)
+        frames = slice(start // HOP, stop // HOP + 1)
+        part = envelope_decoder(
+            torch.from_numpy(base[start:stop]),
+            torch.from_numpy(carrier[start:stop]),
+            None if sustain is None else torch.from_numpy(sustain[frames]),
+            None if transitions is None else torch.from_numpy(transitions[frames]),
+        ).numpy()
+        if start < end:
+            join_at_rest(result[start:end], part[: end - start])
+        result[start:stop] = part
+        end = stop
+    result /= max(1.0, abs(result).max() / 0.97)
+    return presence(result, db=1.8)
+
+
+def content_session(path):
     import onnxruntime as ort
-    from scipy.signal import resample_poly
     from .features import verify
-    from .singing import repair_octaves
 
     verify(path, VEC_SHA)
     options = ort.SessionOptions()
     options.intra_op_num_threads = 4
-    vec = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+
+
+def features(
+    dry,
+    path,
+    tracker,
+    semitones=0,
+    repair=True,
+    *,
+    session=None,
+    with_confidence=False,
+    timeline=None,
+):
+    import numpy as np
+    from scipy.signal import resample_poly
+    from .singing import repair_octaves
+
+    vec = content_session(path) if session is None else session
     entry = vec.get_inputs()[0]
     for i in range(0, len(dry), 10 * RATE):
         a = max(i - RATE, 0)
         y = dry[a : i + 11 * RATE]
         x = resample_poly(y, 160, 441).astype(np.float32)
         if len(x) < 400:
-            yield a, len(y), torch.empty(0, 768), torch.empty(0)
+            yield (a, len(y), torch.empty(0, 768), torch.empty(0)) + (
+                (torch.empty(0),) if with_confidence else ()
+            )
             continue
         z = torch.from_numpy(
             vec.run(None, {entry.name: x.reshape([1] * (len(entry.shape) - 1) + [-1])})[
@@ -313,11 +407,18 @@ def features(dry, path, tracker, semitones=0, repair=True):
         ).squeeze(0)
         if z.shape[-1] != 768:
             z = z.T
-        f = tracker(torch.tensor(x), np.arange(len(x) // 160) / 100, 0.03)["f0"]
+        n = len(x) // 160
+        if timeline is None:
+            track = tracker(torch.tensor(x), np.arange(n) / 100, 0.03)
+        else:
+            n = min(n, len(timeline["f0"]) - a // 441, len(y) // 441)
+            start = a // 441
+            track = {k: v[start : start + n] for k, v in timeline.items()}
+        f = track["f0"]
         yield (
             a,
             len(y),
             z.half(),
             torch.from_numpy(repair_octaves(f) if repair else f)
             * (2 ** (semitones / 12)),
-        )
+        ) + ((torch.from_numpy(track["confidence"]),) if with_confidence else ())

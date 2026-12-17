@@ -18,7 +18,9 @@ if __name__ == "__main__":
         value = filedialog.askopenfilename(
             parent=root,
             initialdir=base / "music",
-            filetypes=[("音频", "*.mp3 *.wav *.ogg *.flac")],
+            filetypes=[("歌词", "*.lrc *.txt *.lab")]
+            if sys.argv[1] == "lyrics"
+            else [("音频", "*.mp3 *.wav *.ogg *.flac")],
         )
     print(value)
     root.destroy()

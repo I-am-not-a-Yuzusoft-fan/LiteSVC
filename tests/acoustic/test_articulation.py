@@ -3,6 +3,8 @@ import torch
 from litesvc.acoustic.articulation import (
     Articulation,
     inputs,
+    diction_units,
+    fuse_diction,
     restore,
     retrieve,
     spectrum,
@@ -10,6 +12,46 @@ from litesvc.acoustic.articulation import (
 
 
 class ArticulationTest(unittest.TestCase):
+    def test_diction_preserves_carrier_silence_and_length(self):
+        import numpy as np
+
+        base = np.ones(2400, np.float32)
+        silent = np.zeros_like(base)
+        np.testing.assert_array_equal(fuse_diction(base, silent), silent)
+        np.testing.assert_array_equal(fuse_diction(base[:32], silent[:32]), silent[:32])
+        with self.assertRaises(ValueError):
+            fuse_diction(base, silent[:32])
+
+    def test_diction_transfers_envelope_without_copying_reference_phase(self):
+        import numpy as np
+
+        t = np.arange(44100) / 44100
+        low, mid, high = [np.sin(2 * np.pi * f * t) for f in (600, 1400, 6500)]
+        base = (0.1 * low + 0.01 * mid).astype(np.float32)
+        carrier = (0.06 * (low + mid + high)).astype(np.float32)
+        y = fuse_diction(base, carrier)
+        np.testing.assert_allclose(y, fuse_diction(-base, carrier), atol=1e-6)
+        self.assertEqual(y.shape, base.shape)
+        spec = abs(np.fft.rfft(y))
+        self.assertGreater(spec[600], 3 * spec[1400])
+        self.assertGreater(spec[6500], 0.9 * abs(np.fft.rfft(carrier))[6500])
+
+    def test_diction_preserves_onsets_and_transfers_stable_colour(self):
+        c = torch.eye(2).repeat_interleave(10, dim=0)
+        raw = c.repeat_interleave(2, dim=0)
+        f = torch.full((len(raw),), 220.0)
+        f[4:8] = 0
+        units = diction_units(c, f, raw + 0.3)
+        torch.testing.assert_close(units[4:8], raw[4:8])
+        torch.testing.assert_close(units[18:22], raw[18:22])
+        torch.testing.assert_close(units[-5:], raw[-5:] + 0.3)
+
+    def test_diction_handles_single_content_frame(self):
+        c = torch.ones(1, 2)
+        torch.testing.assert_close(
+            diction_units(c, torch.zeros(3), torch.zeros(3, 2)), c.expand(3, 2)
+        )
+
     def test_no_self_retrieval(self):
         c = torch.ones(2, 768)
         bank = torch.cat([c, -c.repeat(4, 1)])
