@@ -27,62 +27,76 @@ def files(folder):
     )
 
 
+def publish(key, bundle, diffusion, style=None, labels=()):
+    """Publish a complete independent inference bundle in one rename."""
+    import shutil
+    from tempfile import TemporaryDirectory
+
+    root = ROOT / "model"
+    root.mkdir(exist_ok=True)
+    if not key or Path(key).name != key or key in (".", ".."):
+        raise ValueError("Invalid model id")
+    dest = root / key
+    if dest.exists():
+        raise FileExistsError(dest)
+    with TemporaryDirectory(dir=root) as staging:
+        folder = Path(staging) / "bundle"
+        shutil.copytree(bundle, folder)
+        shutil.copyfile(diffusion, folder / "diffusion.pt")
+        if labels:
+            shutil.copyfile(style, folder / "styles.pt")
+            save(folder / "labels.json", list(labels))
+        folder.rename(dest)
+
+
 def voices():
     models = {}
-
-    def add(key, name, bundle, diff, style=None, labels=()):
-        if (bundle / "voice.json").is_file() and diff.is_file():
-            models[key] = dict(
+    for profile in sorted((ROOT / "model").glob("*/voice.json")):
+        bundle = profile.parent
+        try:
+            meta = read(profile)
+            compact = meta["model"] == "nsf-weights-v1"
+            if not compact and meta["model"] != "nsf-v1":
+                continue
+            required = [
+                "best.pt",
+                "diffusion.pt",
+                "small.pt",
+                "rmvpe.onnx",
+                "vocoder.oudep",
+            ]
+            if not compact:
+                required.append("bank.pt")
+            if not all((bundle / f).is_file() for f in required):
+                continue
+            style = bundle / "styles.pt"
+            labels = (
+                read(bundle / "labels.json") if style.is_file() and not compact else []
+            )
+            name = meta["voice"]
+            if (
+                not isinstance(name, str)
+                or not isinstance(labels, list)
+                or not all(isinstance(v, str) for v in labels)
+            ):
+                continue
+            if compact:
+                name += " · V3.5 精简包"
+            elif name.casefold() != bundle.name.casefold():
+                name += " · " + bundle.name[:15]
+            models[bundle.name] = dict(
                 name=name,
                 bundle=bundle,
-                diff=diff,
+                diff=bundle / "diffusion.pt",
                 style=style,
-                labels=list(labels) if style and style.exists() else [],
+                labels=labels,
+                compact=compact,
+                clarity=(bundle / "consonants.ts").is_file(),
+                articulation=(bundle / "articulation.pt").is_file()
+                and (ROOT / "checkpoints/vec-768-layer-12.onnx").is_file(),
             )
-
-    base = OUT / "setsuna35"
-    add(
-        "setsuna",
-        "Setsuna",
-        base / "range/bundle",
-        base / "diffusion/best.pt",
-        OUT / "setsuna36/model/styles.pt",
-        ("03", "07"),
-    )
-    for role in ("Lan", "Sakura"):
-        add(
-            role.lower(),
-            role,
-            OUT / "rinne34" / role / "bundle",
-            OUT / "v35" / role / "anchored/best.pt",
-        )
-    for profile in sorted((ROOT / "checkpoints").glob("*/voice.json")):
-        bundle = profile.parent
-        required = (
-            "best.pt",
-            "diffusion.pt",
-            "small.pt",
-            "rmvpe.onnx",
-            "vocoder.oudep",
-        )
-        if not all((bundle / f).is_file() for f in required):
+        except (OSError, ValueError, TypeError, KeyError):
             continue
-        meta = read(profile)
-        if meta.get("model") == "nsf-weights-v1":
-            key = "release-" + bundle.name
-            add(key, meta["voice"] + " · V3.5 精简包", bundle, bundle / "diffusion.pt")
-            models[key]["compact"] = True
-    for p in sorted(RUNS.glob("*/voice-ready.json"), reverse=True):
-        meta = read(p)
-        d = p.parent
-        add(
-            d.name,
-            meta["name"] + " · " + d.name[:15],
-            d / "range/bundle",
-            d / "diffusion/best.pt",
-            d / "styles/styles.pt",
-            meta["labels"],
-        )
     return models
 
 
@@ -95,7 +109,7 @@ def options(data, models):
         "cover",
         "preview",
         "split",
-    ) or version not in ("3.5", "3.6"):
+    ) or version not in ("3.5", "3.6", "4"):
         raise ValueError("未知任务或版本")
     cfg = dict(action=action, version=version)
     for name, low, high, default in [
@@ -128,6 +142,8 @@ def options(data, models):
         if not source.is_file() or source.suffix.lower() not in AUDIO:
             raise ValueError("请选择有效音频")
         cfg["source"] = str(source)
+    if version == "4" and action in ("train", "pipeline"):
+        raise ValueError("V4 需要先训练基础角色并配置清晰度解码器")
     if action in ("train", "pipeline"):
         folder = data["folder"].strip()
         role = data["role"].strip()
@@ -153,6 +169,14 @@ def options(data, models):
         label = data.get("label", "") if version == "3.6" else ""
         if label and label not in models[key]["labels"]:
             raise ValueError("声线与当前模型不匹配")
+        if version == "4" and action in (
+            "cover",
+            "preview",
+        ):
+            if not models[key].get("articulation") or not models[key].get("clarity"):
+                raise ValueError("V4 需要同角色咬字模型、ContentVec 和清晰度解码器")
+            cfg["clarity"] = True
+            cfg["articulation"] = True
         cfg.update(model=key, label=label)
         if models[key].get("compact"):
             cfg["retrieve"] = 0.0

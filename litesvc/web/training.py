@@ -10,7 +10,7 @@ import soundfile as sf
 import torch
 import torchaudio
 from ..acoustic import curriculum, diffusion, nsf, nsf_train, pitch, styles
-from .library import ROOT, files, save
+from .library import ROOT, files, save, publish
 from .stems import RATE, load_audio, separator, isolate, lead
 
 MODELS = ROOT / "checkpoints"
@@ -232,5 +232,12 @@ def train(cfg, run, device):
                 output=run / "styles",
             )
         )
+    publish(
+        run.name,
+        model / "bundle",
+        run / "diffusion/best.pt",
+        run / "styles/styles.pt",
+        labels,
+    )
     save(run / "voice-ready.json", dict(name=name, labels=labels))
     return labels

@@ -97,6 +97,21 @@ def convert(cfg, voice, dry, device):
         result[a:stop] = out
     if result.std() < 1e-5:
         raise ValueError("转换输出静音，请检查人声轨")
+    if cfg.get("articulation"):
+        from ..acoustic.articulation import apply, features
+        from ..acoustic.pitch import Pitch
+
+        print("生成角色辅音与起音", flush=True)
+        clips = features(
+            dry,
+            ROOT / "checkpoints/vec-768-layer-12.onnx",
+            Pitch(b / "rmvpe.onnx"),
+            cfg["shift"],
+            cfg["repair"],
+        )
+        result = apply(
+            result, clips, b, meta, device, clarity=cfg.get("clarity", False)
+        )
     return result
 
 
