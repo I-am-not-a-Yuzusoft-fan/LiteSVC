@@ -30,7 +30,7 @@ def cover_guide(cfg, dry, device, run):
         and cfg.get("cover_clean", True)
     )
     engine = Transcripts(
-        ROOT / "checkpoints",
+        ROOT / "tools/checkpoints",
         device,
         path is None,
         clean_dir=folder if clean else None,
@@ -91,7 +91,7 @@ def convert(cfg, voice, dry, device, *, alignment_path=None):
             return v6_decode.convert(
                 dry,
                 b,
-                ROOT / "checkpoints",
+                ROOT / "tools/checkpoints",
                 device,
                 cfg["shift"],
                 cfg["repair"],

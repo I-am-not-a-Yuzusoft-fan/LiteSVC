@@ -73,8 +73,8 @@ class Studio(unittest.TestCase):
             "consonants.ts",
         ):
             (base / name).touch()
-        (self.root / "checkpoints").mkdir()
-        (self.root / "checkpoints/vec-768-layer-12.onnx").touch()
+        (self.root / "tools/checkpoints").mkdir(parents=True)
+        (self.root / "tools/checkpoints/vec-768-layer-12.onnx").touch()
         library.save(role / "v6-role.json", dict(voice="New"))
         with patch.object(library, "ROOT", self.root):
             self.assertNotIn("new", library.voices())
@@ -100,7 +100,7 @@ class Studio(unittest.TestCase):
         with patch.object(library, "ROOT", self.root):
             with self.assertRaises(ValueError):
                 library.options(self.cfg, self.models)
-            ctc = self.root / "checkpoints/ja/model_q4.onnx"
+            ctc = self.root / "tools/checkpoints/ja/model_q4.onnx"
             ctc.parent.mkdir(parents=True)
             ctc.touch()
             cfg = library.options(self.cfg, self.models)
@@ -134,7 +134,7 @@ class Studio(unittest.TestCase):
 
     def test_cover_and_training_lyrics_are_independent(self):
         self.models["test"]["v6"] = True
-        ctc = self.root / "checkpoints/ja/model_q4.onnx"
+        ctc = self.root / "tools/checkpoints/ja/model_q4.onnx"
         ctc.parent.mkdir(parents=True)
         ctc.touch()
         lrc = Path(self.cfg["source"]).with_suffix(".lrc")

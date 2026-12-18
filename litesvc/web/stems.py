@@ -11,7 +11,7 @@ from scipy.signal import resample_poly
 from .library import ROOT
 
 RATE = 44100
-STEMS = ROOT / "cache/stems"
+STEMS = ROOT / "tools/stems"
 
 
 def load_audio(path, seconds=None, start=0):

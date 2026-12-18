@@ -19,7 +19,8 @@ def japanese_reader():
     except ImportError as e:
         raise ValueError("含汉字的歌词需安装 pyopenjtalk 或先转为日语发音假名") from e
     directory = (
-        Path(__file__).resolve().parents[2] / "checkpoints/open_jtalk_dic_utf_8-1.11"
+        Path(__file__).resolve().parents[2]
+        / "tools/checkpoints/open_jtalk_dic_utf_8-1.11"
     )
     if not (directory / "sys.dic").is_file():
         directory = Path(os.fsdecode(pyopenjtalk.OPEN_JTALK_DICT_DIR))

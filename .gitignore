@@ -25,4 +25,5 @@ cache/
 *.bin
 
 /model/
+/tools/
 /training-archives/

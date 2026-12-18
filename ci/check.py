@@ -78,6 +78,7 @@ def policy():
         if path.suffix in PRIVATE or set(path.parts) & {
             "characters",
             "datasets",
+            "tools",
             "checkpoints",
             "outputs",
             "cache",
