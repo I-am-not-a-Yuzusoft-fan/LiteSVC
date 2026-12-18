@@ -11,9 +11,9 @@ LiteSVC 是本地单角色歌声转换工具。已有模型可以直接翻唱，
 - **中日双语 LRC**。V6 训练勾选「读取同名歌词」后默认启用清洗，可手动关闭。同一时间优先保留含假名的唱词，过滤署名、翻译和重复注音，保留空时间戳。英文先按内置小词表替换常见词，再由 Open JTalk 估读。纯汉字、混合语言、发音特殊的歌词可能误判。原文件不变，每次训练在任务目录 `cleaned/` 下按原相对路径保存 LRC、音素中心 TSV 和逐行 JSON。清洗时默认启用「Whisper 交叉验证并校正歌词时间戳」，关闭后按原时间对齐。时间窗无效或仍无法对齐的行跳过，英文行及平均音素引导权重低于 0.5 的行标为 review，建议复核。没有可用引导的切片退回弱监督。带自动稿标记的 Whisper 文件沿用原来的低权重流程。
 - **交叉校时**。使用本地 Whisper small 转写完整主唱，过滤低置信度片段，按音素序列的最小编辑路径匹配原唱词，支持一句被拆分或多句被识别成一段。匹配至少 5 个音素且覆盖率达 65% 的行，再检查整曲 CTC 音素峰和识别时间能否相互印证。通过后用首个可靠音素中心向前预留 150 毫秒，并避开前句末音。按相邻已验证行插值，首尾用邻近偏移估算。不限制移动秒数，不用转写替换已有唱词。同名歌词的验证行过少且与转写的连续五音素重合率不足 22% 时，在同目录寻找候选 LRC。仅在多句 CTC 验证明显更好且候选无明显歧义时切换。JSON 的 source 指明实际采用的歌词文件，清洗副本始终沿用音频的文件名。JSON 的 timing 分为 verified（双重验证）、inferred（推算，需复核）和 original（原时间）。offset 以秒计，负数表示提前。无可靠依据时保留原时间。校正结果只写入任务目录。
 - **自动生成歌词**。在 V6 训练里先勾选「读取同名歌词」，再勾选「用本地 Whisper 补全缺失的日语歌词」。处理到的样本若缺少同名歌词，将使用本地 small.pt 转写人声，按段检查日语 CTC 对齐，再在样本目录新增 UTF-8 LRC。已有歌词优先。自动稿首行 `[by:LiteSVC Whisper ja]` 让引导权重乘以 0.3，校对全篇后可删除该行以使用正常权重。没有可靠文本的录音仍按弱监督训练。含汉字的转写需要下述本地词典。
-- **文本格式**。UTF-8。纯假名按发音拼写，例如助词 は 唱作 わ 时请写 わ。含日文汉字的行调用本地 Open JTalk。读音特殊的专名宜改写为发音假名或 LAB，例如 `a g a r i`。无时间戳的 LAB 直接填写音素，符号表见 `checkpoints/ja/vocab.json`。LRC 用 `[00:12.30]あがり` 标出行首，下一行或空时间戳作为结束。不要把部分歌词作为整曲 TXT 强行对齐。明显不匹配时程序报错，仍需查看低权重音素。没有配置其他语言词表，外语歌词不适合这一监督路径。
+- **文本格式**。UTF-8。纯假名按发音拼写，例如助词 は 唱作 わ 时请写 わ。含日文汉字的行调用本地 Open JTalk。读音特殊的专名宜改写为发音假名或 LAB，例如 `a g a r i`。无时间戳的 LAB 直接填写音素，符号表见 `tools/checkpoints/ja/vocab.json`。LRC 用 `[00:12.30]あがり` 标出行首，下一行或空时间戳作为结束。不要把部分歌词作为整曲 TXT 强行对齐。明显不匹配时程序报错，仍需查看低权重音素。没有配置其他语言词表，外语歌词不适合这一监督路径。
 - **手工校正边界**。LAB 也支持逐行填写起始秒、结束秒和单个音素，如 `0.10 0.34 i`、`0.34 0.42 m`、`0.42 0.70 a` 分三行。时间相对输入录音，按 10 ms 取整，不能重叠，每段至少两帧。这种格式跳过自动定位，将已标时间窗的引导权重设为 1，空白区域由模型自行预测。请勿混用两种 LAB 格式。
-- **汉字依赖**。可选安装 `pyopenjtalk==0.4.1`，将 [Open JTalk 1.11 词典](https://github.com/r9y9/open_jtalk/releases/tag/v1.11.1) 解压到 `checkpoints/open_jtalk_dic_utf_8-1.11/` 或使用该包已安装的本地词典。推理期间不会自动下载。
+- **汉字依赖**。可选安装 `pyopenjtalk==0.4.1`，将 [Open JTalk 1.11 词典](https://github.com/r9y9/open_jtalk/releases/tag/v1.11.1) 解压到 `tools/checkpoints/open_jtalk_dic_utf_8-1.11/` 或使用该包已安装的本地词典。推理期间不会自动下载。
 
 **命令行**。训练清单为 JSON 数组，每项至少有相对路径 `name` 和 `split`（train 或 val）。每段 1–10 秒。可给单条记录加 `text` 或 `phones`，例如 `{"name":"a.wav","split":"train","text":"いま"}`。训练集至少两条，验证集至少一条，同一原始录音不要跨集合。以下命令使用已分离的单声道主唱。省略最后两个选项即可无歌词翻唱。
 
@@ -42,7 +42,7 @@ python -m litesvc convert-v6 lead.wav model/rin vocal.wav --checkpoint outputs/r
 
 新角色的权重、检索库及描述文件单独保存在 `model/<任务编号>/`。请保留完整的 `model/rin/` 和 ContentVec，新角色依赖这套共享底模。训练还需要日语 CTC，其他语种的音素边界效果需自行试听。历史音轨仍可播放。复用旧任务时请确认已选择可用的 V6 角色。
 
-准备完整的角色目录及匹配的 `consonants.ts`。当前实现校验本地 Rin 解码器摘要，仅适用于这套底模。将 Whisper small、ContentVec 768 第 12 层、RMVPE 和日语音素 CTC 放在 `checkpoints` 下，文件名见 `litesvc/acoustic/v6_data.py`。
+准备完整的角色目录及匹配的 `consonants.ts`。当前实现校验本地 Rin 解码器摘要，仅适用于这套底模。将 Whisper small、ContentVec 768 第 12 层、RMVPE 和日语音素 CTC 放在 `tools/checkpoints` 下，文件名见 `litesvc/acoustic/v6_data.py`。
 
 ## V3.6 模型架构
 
@@ -59,10 +59,10 @@ python -m litesvc convert-v6 lead.wav model/rin vocal.wav --checkpoint outputs/r
 
 | 模式 | 声音来源 | 适用场景 |
 |---|---|---|
-| V3.5 基础音色 | 单角色声学模型、浅扩散，可选角色检索库 | 对白训练、单一唱法、公开精简包 |
+| V6 旋律与咬字 | 双编码器、主旋律追踪和可选音素对齐 | 翻唱和角色训练 |
 | V3.6 多声线 | 在同一角色底模上增加声线原型、四头余弦注意力和分组检索 | 同一歌手有多种唱法，需要切换音色和演唱细节 |
 
-每个角色单独训练。V3.6 用同组不同片段做监督对比学习，按组平衡采样。借鉴 [VibE-SVC2](https://arxiv.org/abs/2606.17126) 的独立控制思路，分别处理基频和线性能量的慢速轮廓与快速变化。声线模块在声学解码前调整颤音、力度和检索特征，在浅扩散后补偿频谱。没有分组或选择「基础音色」时，沿用 V3.5 路径。
+每个角色单独训练。V3.6 用同组不同片段做监督对比学习，按组平衡采样。借鉴 [VibE-SVC2](https://arxiv.org/abs/2606.17126) 的独立控制思路，分别处理基频和线性能量的慢速轮廓与快速变化。声线模块在声学解码前调整颤音、力度和检索特征，在浅扩散后补偿频谱。没有分组时，V3.6 使用基础音色。
 
 ## 项目架构
 
@@ -78,12 +78,12 @@ python -m litesvc convert-v6 lead.wav model/rin vocal.wav --checkpoint outputs/r
    │  ├─ data/                  对白整理与切分
    │  └─ web/                   网页、任务服务、分轨、训练与混音
    ├─ requirements/             模块依赖
-   ├─ checkpoints/              公共训练基础模型
+   ├─ tools/checkpoints/        公共训练基础模型
    ├─ model/                    WebUI 唯一角色库，每个角色或训练版本一个子目录
    ├─ cache/
-   │  ├─ webui/tracks/          歌声训练和目标翻唱共享的人声缓存
-   │  ├─ stems/                 分轨模型、代码和配置
-   │  └─ pcnsf2025.oudep        训练和角色打包使用的声码器
+   │  └─ webui/tracks/          歌声训练和目标翻唱共享的人声缓存
+   ├─ tools/stems/              分轨模型、代码和配置
+   ├─ tools/vocoder/pcnsf2025.oudep  训练和角色打包使用的声码器
    ├─ outputs/studio/           训练中间文件、任务日志和音频
    ├─ tests/                    模块测试
    └─ ci/                       模块选择与 CI gate 检查
@@ -136,9 +136,9 @@ $deps = Get-Content requirements/acoustic.txt, requirements/web.txt |
 
 | 下载 | 本地路径 |
 |---|---|
-| [Whisper Small 多语言版](https://openaipublic.azureedge.net/main/whisper/models/9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt) | `checkpoints/small.pt` |
-| [RMVPE ONNX](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx) | `checkpoints/rmvpe.onnx` |
-| [PC-NSF-HiFiGAN 2025.02](https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep) | `cache/pcnsf2025.oudep` |
+| [Whisper Small 多语言版](https://openaipublic.azureedge.net/main/whisper/models/9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt) | `tools/checkpoints/small.pt` |
+| [RMVPE ONNX](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx) | `tools/checkpoints/rmvpe.onnx` |
+| [PC-NSF-HiFiGAN 2025.02](https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep) | `tools/vocoder/pcnsf2025.oudep` |
 
 **B · 直接使用公开角色**
 
@@ -150,8 +150,8 @@ $zip = "LiteSVC-$role-v3.5.zip"
 $expected = (Get-Content SHA256SUMS.txt | Where-Object { $_.EndsWith("  $zip") }) -split '\s+'
 if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected[0]) { throw "SHA256 mismatch" }
 Expand-Archive -LiteralPath $zip -DestinationPath model
-Copy-Item checkpoints/small.pt, checkpoints/rmvpe.onnx -Destination "model/$role/"
-Copy-Item cache/pcnsf2025.oudep "model/$role/vocoder.oudep"
+Copy-Item tools/checkpoints/small.pt, tools/checkpoints/rmvpe.onnx -Destination "model/$role/"
+Copy-Item tools/vocoder/pcnsf2025.oudep "model/$role/vocoder.oudep"
 ```
 
 角色目录应有 `best.pt`、`diffusion.pt`、`voice.json` 和刚复制的三个文件。精简包只支持基础音色推理，WebUI 会关闭检索。公开仓库提供 V3.6 训练和推理代码，不含私人歌手权重、训练录音、检索库或续训数据。要使用多声线，请按第 5 节自行训练。
@@ -162,10 +162,14 @@ Copy-Item cache/pcnsf2025.oudep "model/$role/vocoder.oudep"
 
 | 下载 | 保存位置 |
 |---|---|
-| [bs_roformer.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/bs_roformer.py) | `cache/stems/models/bs_roformer/bs_roformer.py` |
-| [attend.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/attend.py) | `cache/stems/models/bs_roformer/attend.py` |
-| [317 配置](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/configs/viperx/model_bs_roformer_ep_317_sdr_12.9755.yaml) | `cache/stems/vocals.yaml` |
-| [BS-RoFormer 317 权重](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/model_bs_roformer_ep_317_sdr_12.9755.ckpt) | `cache/stems/model_bs_roformer_ep_317_sdr_12.9755.ckpt` |
+| [bs_roformer.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/bs_roformer.py) | `tools/stems/models/bs_roformer/bs_roformer.py` |
+| [attend.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/attend.py) | `tools/stems/models/bs_roformer/attend.py` |
+| [317 配置](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/configs/viperx/model_bs_roformer_ep_317_sdr_12.9755.yaml) | `tools/stems/vocals.yaml` |
+| [BS-RoFormer 317 权重](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/model_bs_roformer_ep_317_sdr_12.9755.ckpt) | `tools/stems/model_bs_roformer_ep_317_sdr_12.9755.ckpt` |
+
+升级旧工作区前先停止任务，将原 `checkpoints/`、`cache/stems/` 和 `cache/pcnsf2025.oudep` 分别迁至 `tools/checkpoints/`、`tools/stems/` 和 `tools/vocoder/pcnsf2025.oudep`。保留 `model/` 和共享分轨缓存。
+
+使用其他角色的 V6 权重时，同时传入角色描述文件中的名称，例如 `--checkpoint model/setsuna-v6/v6.pt --voice Setsuna`。每次选择新的输出路径以避免覆盖。
 
 ### 3. 一键启动
 
@@ -221,4 +225,4 @@ characters/歌手A/
 2. 打开仓库下的 `cache/webui/tracks/`，仅删除需要清理的哈希命名 WAV 文件。目录不存在时无需操作。旧版 `cache/studio/` 中的同名文件可在停机时移入新目录，遇到重名时保留新版文件。
 3. 重新启动 WebUI。对已清理的曲目执行「仅分轨」会重建缓存，再次运行时可从日志确认复用。
 
-请保留 `cache/stems/`、`cache/pcnsf2025.oudep` 和其他运行依赖。清理分轨缓存不会删除 `model/` 中的角色或 `outputs/studio/` 中的成品。缓存含本地人声，请勿上传。
+请保留 `tools/stems/`、`tools/vocoder/pcnsf2025.oudep` 和其他运行依赖。清理分轨缓存不会删除 `model/` 中的角色或 `outputs/studio/` 中的成品。缓存含本地人声，请勿上传。

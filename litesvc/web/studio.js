@@ -134,7 +134,8 @@ function output(data){
  const label=cfg.label||(data.trained?voice?.labels[0]:'')||'';
  $('take').textContent=[titles[cfg.action],file(cfg.source||''),'V'+cfg.version,voice?.name,label].filter(Boolean).join(' · ');
  $('reuse').onclick=()=>{
-  training=false;version=cfg.version==='3.6'?'3.6':'6';
+  if(!['3.6','6'].includes(cfg.version))return alert('旧版本已停用，请选择 V3.6 或 V6 和兼容角色重新创建任务。');
+  training=false;version=cfg.version;
   fillModels();
   $('lyrics').value=cfg.cover_sidecar?'':cfg.lyrics||'';
   $('coverAlign').checked=!!(cfg.cover_align||cfg.lyrics||cfg.cover_auto);
@@ -146,12 +147,12 @@ function output(data){
   $('autoLyrics').checked=false;
   $('syncLyrics').checked=cfg.sync_lyrics??true;
   $('cleanLrc').checked=cfg.clean_lrc??true;
-  if(cfg.v6_settings||cfg.v5_settings){
-   for(const [id,value] of Object.entries(cfg.v6_settings||cfg.v5_settings))if(id in settings())$(id).value=value;
+  if(cfg.v6_settings){
+   for(const [id,value] of Object.entries(cfg.v6_settings))if(id in settings())$(id).value=value;
    for(const id of ['role','folder','kind','limit'])$(id).value=cfg[id];
   }
   if(voice&&(version==='6'?voice.v6:!voice.only6))$('model').value=voice.id;
-  else if(version==='6')$('model').value='';
+  else $('model').value='';
   if(cfg.source){$('source').value=cfg.source;$('songs').value=lib.songs.includes(cfg.source)?cfg.source:''}
   for(const [,id] of sliders){$(id).value=cfg[id];$(id).oninput()}
   for(const id of ['repair','separate'])$(id).checked=cfg[id];

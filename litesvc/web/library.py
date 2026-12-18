@@ -115,7 +115,7 @@ def voices():
                 compact=compact,
                 v6=(bundle / "v6.pt").is_file()
                 and (bundle / "consonants.ts").is_file()
-                and (ROOT / "checkpoints/vec-768-layer-12.onnx").is_file(),
+                and (ROOT / "tools/checkpoints/vec-768-layer-12.onnx").is_file(),
             )
         except (OSError, ValueError, TypeError, KeyError):
             continue
@@ -123,10 +123,10 @@ def voices():
     if (
         base
         and (base["bundle"] / "consonants.ts").is_file()
-        and (ROOT / "checkpoints/vec-768-layer-12.onnx").is_file()
+        and (ROOT / "tools/checkpoints/vec-768-layer-12.onnx").is_file()
     ):
         base["trainable"] = all(
-            (ROOT / "checkpoints" / f).is_file()
+            (ROOT / "tools/checkpoints" / f).is_file()
             for f in ("small.pt", "rmvpe.onnx", "ja/model_q4.onnx")
         )
         for path in sorted((ROOT / "model").glob("*/v6-role.json")):
@@ -230,7 +230,7 @@ def options(data, models):
         elif data.get("cover_auto") is True:
             cfg["cover_auto"] = True
         if (lyrics or cfg.get("cover_auto")) and not (
-            ROOT / "checkpoints/ja/model_q4.onnx"
+            ROOT / "tools/checkpoints/ja/model_q4.onnx"
         ).is_file():
             raise ValueError("歌词对齐需要日语 CTC 模型")
     if version == "6" and action in ("train", "pipeline"):

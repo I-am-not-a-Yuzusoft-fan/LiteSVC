@@ -13,7 +13,7 @@ from ..acoustic import curriculum, diffusion, nsf, nsf_train, pitch, styles
 from .library import ROOT, files, save, publish
 from .stems import RATE, load_audio, separator, cached_isolate, lead
 
-MODELS = ROOT / "checkpoints"
+MODELS = ROOT / "tools/checkpoints"
 
 
 def candidates(cfg, run, device):
@@ -243,7 +243,11 @@ def train(cfg, run, device):
     print("训练声学底模", name, cfg["steps"], "步", flush=True)
     nsf_train.fit(base, cfg["steps"], device, 42, consistent=True)
     nsf_train.package(
-        base, MODELS, ROOT / "cache/pcnsf2025.oudep", base / "reference.wav", name
+        base,
+        MODELS,
+        ROOT / "tools/vocoder/pcnsf2025.oudep",
+        base / "reference.wav",
+        name,
     )
     common = dict(device=device, voice=name)
     views = base / "views.pt"
