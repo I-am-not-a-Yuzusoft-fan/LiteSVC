@@ -24,7 +24,7 @@ CREDIT = re.compile(
     re.I,
 )
 END = re.compile(
-    r"^(?:end|おわり|終わり|完|間奏|前奏|伴奏|纯音乐|instrumental|music|hm[~〜]*)$",
+    r"^(?:end|おわり|[終终]わり|完|間奏|前奏|伴奏|纯音乐|instrumental|music|hm[~〜]*)$",
     re.I,
 )
 

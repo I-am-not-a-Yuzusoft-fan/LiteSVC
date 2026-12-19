@@ -6,7 +6,7 @@
 <header><div class="wrap bar"><div class="brand"><svg width="36" height="36" viewBox="0 0 36 36"><rect width="36" height="36" rx="11" fill="#563fce"/><path d="M8 16v4m5-10v16m5-20v24m5-18v12m5-9v6" stroke="white" stroke-linecap="round" stroke-width="2.6"/></svg>LiteSVC <span>Studio</span></div>
 <div class="local"><i></i>本地工作区</div><button id="refresh">刷新列表</button></div></header>
 <main class="wrap">
-<div class="title"><h1>翻唱工作室</h1><div class="seg" id="versions"><button data-v="6" class="active">V6 旋律与咬字</button><button data-v="3.6">V3.6</button></div></div>
+<div class="title"><h1>翻唱工作室</h1><div class="seg" id="versions"><button data-v="6.5" class="active">V6.5 咬字增强</button><button data-v="3.6">V3.6</button></div></div>
 <div class="layout"><div>
 <section><nav><button class="active" id="existing">使用已有模型</button><button id="newVoice">训练新角色</button></nav>
 <div class="inside">
@@ -19,6 +19,7 @@
 <div id="trainControls" hidden><p id="baseHint"></p>
 <div class="pair fields" id="trainFields"></div>
 <div id="v6Train" hidden>
+<label id="initBox" hidden>训练起点<select id="initModel"></select><small>续训须用同名角色、相同样本和切分，复用原独立 RVC。新权重单独保存。</small></label>
 <label class="check"><input type="checkbox" id="sidecars">读取同名歌词，强制对齐音素</label>
 <div id="whisperOption" hidden>
 <label class="check"><input type="checkbox" id="cleanLrc" checked>自动清洗中日双语 LRC</label>
@@ -28,7 +29,7 @@
 <p>在训练音频旁新建同名 LRC，不覆盖已有文件。自动转写按低权重训练，建议先核对读音。</p></div>
 <p>支持日语 TXT、带时间的 LRC 或音素 LAB（可逐行填写起始秒、结束秒、音素）。先对齐完整录音，再切片。没有同名文件的样本使用弱监督。</p>
 <details><summary>V6 音素与动态损失</summary><div class="pair fields" id="v6Fields"></div></details></div>
-<p>每次验证比较综合损失，自动保存最佳角色。训练步数越多耗时越长，显存不足时可减小批大小。</p>
+<p>每次验证比较综合损失，自动保存最佳角色。谐波对抗权重设为 0 可关闭该判别器。</p>
 <button type="button" class="text" id="resetV6">恢复训练默认值</button></div>
 <details open><summary>样本与训练设置</summary><div class="pair fields" id="legacySteps">
 <label>声学步数<input type="number" min="1" max="30000" id="steps" value="3000"></label>
@@ -43,6 +44,7 @@
 <div class="file"><select id="songs" aria-label="目标歌曲"></select><button id="pickSong">浏览…</button></div>
 <input id="source" aria-label="曲目路径" placeholder="也可粘贴本机音频路径">
 <div class="between"><label class="check"><input id="separate" type="checkbox" checked>自动分离人声与伴奏</label><button class="text" data-action="split">仅分轨</button></div>
+<p id="soloHint"></p>
 <div id="lyricsBox" hidden>
 <label class="check"><input type="checkbox" id="coverAlign" checked>目标歌曲 · 强制音素对齐</label>
 <div id="coverOptions">
@@ -59,8 +61,9 @@
 <section class="inside"><div class="between"><h2>翻唱参数</h2><button class="text" id="reset">恢复默认</button></div>
 <div id="primary" class="pair fields"></div>
 <details id="advanced"><summary>高级翻唱设置</summary><div class="pair fields" id="extra"></div>
+
 <div class="pair fields" id="styleControls"></div>
-<label class="check"><input type="checkbox" checked id="repair">修复异常八度跳变</label></details>
+<label class="check"><input type="checkbox" id="vocal_only">仅导出翻唱纯人声</label><label class="check"><input type="checkbox" checked id="repair"><span id="repairLabel">修复音高跳变并平滑衔接</span></label></details>
 </section></div>
 <aside><section class="inside"><div class="between"><h2>生成与导出</h2><span class="tag" id="status">准备就绪</span></div>
 <div class="wave" id="wave" aria-hidden="true"></div><strong id="songName">选择歌曲</strong><p id="summary"></p>

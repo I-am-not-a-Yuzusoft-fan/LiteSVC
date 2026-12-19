@@ -42,10 +42,35 @@ def mean_per_row(x, weight):
     return (x * weight).sum(1) / weight.sum(1).clamp_min(1)
 
 
-def adversary(critic, real, fake, guide):
+def phone_edges(fake, real, guide):
+    """Recover short phone events from waveform readback despite small CTC shifts."""
+    ids = guide[:, :, 3].long()
+    centres = (ids >= 4) & (ids < 46)
+
+    def support(logits):
+        prob = logits.softmax(-1).transpose(1, 2)
+        return (
+            F.max_pool1d(prob, 5, 1, 2)
+            .transpose(1, 2)
+            .gather(2, ids[..., None])
+            .squeeze(-1)
+        )
+
+    target = support(real.detach())
+    predicted = support(fake)
+    # First/last token after a pause and short consonants have few frames.
+    v = centres.float()
+    nearby = F.pad(v, (12, 12)).unfold(1, 25, 1)
+    ends = (nearby[:, :, :12].sum(2) == 0) | (nearby[:, :, 13:].sum(2) == 0)
+    confidence = guide[:, :, 1] * centres * target
+    weight = confidence * (1 + ends.float() + (ids >= 11).float())
+    return mean_weighted(F.relu(target - predicted).square(), weight)
+
+
+def adversary(critic, real, fake, guide, *, rival=None):
     ids = guide[:, :, 0].long()
     weight = guide[:, :, 1]
-    wrong = ids.roll(max(1, ids.shape[1] // 3), 1)
+    wrong = ids.roll(max(1, ids.shape[1] // 3), 1) if rival is None else rival
     positive = F.relu(1 - critic(real, ids))
     generated = F.relu(1 + critic(fake.detach(), ids))
     mismatch = F.relu(1 + critic(real, wrong))

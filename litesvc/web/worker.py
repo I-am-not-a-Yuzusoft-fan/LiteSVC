@@ -8,7 +8,7 @@ import torch
 from ..acoustic import nsf, diffusion
 from ..acoustic.features import verify
 from ..acoustic.styles import SingingStyle
-from .library import ROOT, read, save, voices
+from .library import V6_VERSIONS, LEAD_VERSIONS, ROOT, read, save, voices
 from .stems import RATE, lead, load_audio, cached_isolate, separator
 
 
@@ -49,7 +49,7 @@ def cover_guide(cfg, dry, device, run):
     return guide
 
 
-def target(cfg, run, device):
+def target(cfg, run, device, *, with_side=False):
     source = Path(cfg["source"])
     preview = cfg["action"] == "preview" and not guided(cfg)
     x = load_audio(source, 15 if preview else None, cfg["start"] if preview else 0)
@@ -58,20 +58,37 @@ def target(cfg, run, device):
         vocal = cached_isolate(x, device)
         separator.cache_clear()
         backing = x - vocal
-        sf.write(run / "backing.wav", backing, RATE, subtype="FLOAT")
+        if not cfg.get("vocal_only"):
+            sf.write(run / "backing.wav", backing, RATE, subtype="FLOAT")
     else:
         vocal = x
         backing = np.zeros_like(x)
-    dry = lead(vocal)
-    sf.write(run / "lead.wav", dry, RATE, subtype="FLOAT")
+    if cfg.get("solo"):
+        from .stems import solo, karaoke_model
+
+        # Keep backing = mix - all vocals. Never add rejected voices back.
+        vocal = solo(vocal, device)
+        karaoke_model.cache_clear()
+    dry = vocal.mean(1) if cfg["version"] in LEAD_VERSIONS else lead(vocal)
+    if not cfg.get("vocal_only"):
+        sf.write(run / "lead.wav", dry, RATE, subtype="FLOAT")
     if dry.std() < 1e-5:
         raise ValueError("未检测到有效人声")
+    if with_side:
+        side = (
+            (vocal[:, 0] - vocal[:, 1]) * 0.5
+            if cfg["version"] in ("6.3", "6.4", "6.5")
+            else None
+        )
+        return dry, backing, side
     return dry, backing
 
 
-def convert(cfg, voice, dry, device, *, alignment_path=None):
+def convert(cfg, voice, dry, device, *, alignment_path=None, side=None):
     b = voice["bundle"]
-    if cfg["version"] == "6":
+    if cfg["version"] not in ("3.6", *V6_VERSIONS):
+        raise ValueError("已停用的翻唱版本")
+    if cfg["version"] in V6_VERSIONS:
         from ..acoustic import v6_decode
 
         print("V" + cfg["version"], "双编码器与音素边界解码", flush=True)
@@ -98,6 +115,14 @@ def convert(cfg, voice, dry, device, *, alignment_path=None):
                 cfg["retrieve"],
                 alignment_path=alignment_path,
                 guide=guide,
+                humming=cfg["version"] in LEAD_VERSIONS or cfg.get("humming", False),
+                v62=cfg["version"] in LEAD_VERSIONS,
+                v63=cfg["version"] == "6.3",
+                v64=cfg["version"] == "6.4",
+                v65=cfg["version"] == "6.5",
+                diction36=cfg.get("diction36", False),
+                phrase=cfg["version"] == "6.3" and cfg.get("phrase", False),
+                side=side,
                 checkpoint=voice.get("checkpoint"),
                 voice=voice.get("role"),
             )
@@ -189,22 +214,28 @@ def main(run):
             return
         cfg.update(model=run.name, label=labels[0] if labels else "")
         save(run / "resolved.json", cfg)
-    dry, backing = target(cfg, run, device)
+    dry, backing, side = target(cfg, run, device, with_side=True)
     if action == "split":
         return
     voice = voices()[cfg["model"]]
     print("加载", cfg["version"], voice["name"], flush=True)
-    vocal = convert(cfg, voice, dry, device, alignment_path=run / "alignment.tsv")
+    vocal = convert(
+        cfg, voice, dry, device, side=side, alignment_path=run / "alignment.tsv"
+    )
     if guided(cfg) and action == "preview":
         a = cfg["start"] * RATE
         if a >= len(dry):
             raise ValueError("试听起点超过歌曲长度")
         section = slice(a, a + 15 * RATE)
         vocal, backing = vocal[section], backing[section]
-        sf.write(run / "lead.wav", dry[section], RATE, subtype="FLOAT")
-        if cfg["separate"]:
+        if not cfg.get("vocal_only"):
+            sf.write(run / "lead.wav", dry[section], RATE, subtype="FLOAT")
+        if cfg["separate"] and not cfg.get("vocal_only"):
             sf.write(run / "backing.wav", backing, RATE, subtype="FLOAT")
     sf.write(run / "vocal.wav", vocal, RATE, subtype="PCM_24")
+    if cfg.get("vocal_only"):
+        print("已导出纯人声", round(len(vocal) / RATE, 2), "秒", flush=True)
+        return
     print("混音与导出", flush=True)
     y = mix(vocal, backing, cfg)
     sf.write(run / "mix.wav", y, RATE, subtype="PCM_24")
