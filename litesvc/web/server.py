@@ -12,8 +12,22 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
-from .library import V6_SETTINGS, V6_EXTRA
-from .library import ROOT, RUNS, files, options, read, save, voices
+from .library import (
+    humming_ready,
+    lead_ready,
+    activity_ready,
+    compatible65,
+    V6_SETTINGS,
+    V6_EXTRA,
+    v6_ready,
+    ROOT,
+    RUNS,
+    files,
+    options,
+    read,
+    save,
+    voices,
+)
 
 HERE = Path(__file__).parent
 TOKEN = secrets.token_hex(24)
@@ -41,9 +55,32 @@ def finished(child, d, stream):
         current = None
 
 
+def studio_voices():
+    """Expose only V3.6 and complete, independent V6.5 diction bundles."""
+    return {
+        key: voice
+        for key, voice in voices().items()
+        if "checkpoint" not in voice
+        or (
+            compatible65(voice)
+            and voice.get("diction36")
+            and (voice["bundle"] / "transitions36.pt").is_file()
+        )
+    }
+
+
+def studio_options(data):
+    version = data.get("version")
+    if version not in ("3.6", "6.5"):
+        raise ValueError("旧版本已停用，请重新选择 V6.5 咬字增强或 V3.6 及兼容角色")
+    if version == "6.5" and data.get("action") != "split":
+        data = dict(data, diction36=True)
+    return options(data, studio_voices())
+
+
 def start(data):
     global current
-    cfg = options(data, voices())
+    cfg = studio_options(data)
     with LOCK:
         if current:
             raise ValueError("已有任务运行中，请等待或停止当前任务")
@@ -125,6 +162,8 @@ def describe(d):
 
 
 def catalog():
+    from .stems import karaoke_ready
+
     parent = ROOT.parent
     models = [
         dict(
@@ -133,13 +172,21 @@ def catalog():
             labels=v["labels"],
             compact=v.get("compact", False),
             v6=v.get("v6", False),
+            v65=compatible65(v),
+            diction36=v.get("diction36", False),
+            role=v.get("role"),
+            frontend=v.get("settings", {}).get("frontend"),
             only6="checkpoint" in v,
-            trainable=v.get("trainable", False),
+            content=v.get("settings", {}).get("content"),
         )
-        for k, v in voices().items()
+        for k, v in studio_voices().items()
     ]
     jobs = []
-    for p in sorted(RUNS.glob("*/request.json"), reverse=True)[:50]:
+    for p in sorted(RUNS.glob("*/request.json"), reverse=True):
+        if len(jobs) == 50:
+            break
+        if not re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{6}", p.parent.name):
+            continue
         c = read(p)
         jobs.append(
             dict(
@@ -152,6 +199,11 @@ def catalog():
         models=models,
         v6Settings=V6_SETTINGS,
         v6Extra=V6_EXTRA,
+        v6Ready=v6_ready(),
+        hummingReady=humming_ready(),
+        activityReady=activity_ready(),
+        leadReady=lead_ready() and humming_ready(),
+        karaokeReady=karaoke_ready(),
         songs=[str(p) for p in files(parent / "music")],
         folders=[
             str(p) for p in sorted((parent / "characters").glob("*")) if p.is_dir()

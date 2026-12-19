@@ -1,101 +1,75 @@
-# LiteSVC V6 · 主旋律追踪与音素对齐
+# LiteSVC
 
-LiteSVC 是本地单角色歌声转换工具。已有模型可以直接翻唱，自己的对白或歌唱录音可以训练成独立角色。WebUI 默认使用 V6 翻唱和训练，另保留 V3.6。
+在本机用同一角色的对白或歌声训练模型，再让角色演唱指定歌曲。已有角色包可直接翻唱。仓库提供代码、WebUI 和测试，角色录音、私人权重和歌曲留在本机。
 
-### V6 工作流
+## 模型架构
 
-工作室选择「V6 旋律与咬字」。V6 角色有独立的融合网络、角色增量和检索库。旧版角色需要重新训练才能用于 V6。保留 `model/rin/` 的公共解码器与特征依赖。无歌词推理不需要日语 CTC。
+| 版本 | 适合的任务 | 角色模型 |
+|---|---|---|
+| **V3.6** | 用对白训练基础音色，或为同一歌手训练可切换的多种声线 | 声学模型、检索库、浅扩散、可选声线模块 |
+| **V6.5 咬字增强** | 需要保护字头、音节过渡、主旋律和无词哼唱，可用日语歌词辅助 | 独立 RVC 生成器、角色内容特征库、咬字分支和音节索引 |
 
-- **翻唱**。选择 V6 角色与歌曲，在「目标歌曲」设置强制音素对齐。优先使用指定歌词，默认也能读取歌曲旁的同名日语 LRC、TXT 或 LAB。多份同名文件时请指定一份。LRC 默认清洗并运行 Whisper 交叉校时，明确指定的歌词不自动换文件。TXT 和 LAB 走直接对齐。无歌词时默认由模型预测音素，也可勾选本地转写并对齐。关闭目标歌曲对齐即可直接转换。带歌词的 15 秒试听与整曲翻唱共用整曲时间轴。任务目录的 `alignment.tsv` 为实际送入模型的音素中心和引导权重，时间相对整曲。目标歌曲校时副本、逐行报告或临时转写位于 `cover-lyrics/`，不会修改目标歌曲旁的文件。训练样本与目标歌曲的设置独立，一键训练并翻唱时分别生效。
-- **训练**。输入文件夹，每次一个角色。对白选「对白 / 说话」，混音歌曲选「歌声 · 自动分轨」。可勾选「读取同名歌词」让 `example.wav` 使用同目录的 `example.lrc`、`example.txt` 或 `example.lab`，每首只用一种。先对齐完整音频再切片。只有部分录音有文字时，其余录音以较低权重使用日语识别结果。训练和翻唱用的歌词彼此独立。音素条件随机丢弃，让无歌词推理也能工作。
-- **中日双语 LRC**。V6 训练勾选「读取同名歌词」后默认启用清洗，可手动关闭。同一时间优先保留含假名的唱词，过滤署名、翻译和重复注音，保留空时间戳。英文先按内置小词表替换常见词，再由 Open JTalk 估读。纯汉字、混合语言、发音特殊的歌词可能误判。原文件不变，每次训练在任务目录 `cleaned/` 下按原相对路径保存 LRC、音素中心 TSV 和逐行 JSON。清洗时默认启用「Whisper 交叉验证并校正歌词时间戳」，关闭后按原时间对齐。时间窗无效或仍无法对齐的行跳过，英文行及平均音素引导权重低于 0.5 的行标为 review，建议复核。没有可用引导的切片退回弱监督。带自动稿标记的 Whisper 文件沿用原来的低权重流程。
-- **交叉校时**。使用本地 Whisper small 转写完整主唱，过滤低置信度片段，按音素序列的最小编辑路径匹配原唱词，支持一句被拆分或多句被识别成一段。匹配至少 5 个音素且覆盖率达 65% 的行，再检查整曲 CTC 音素峰和识别时间能否相互印证。通过后用首个可靠音素中心向前预留 150 毫秒，并避开前句末音。按相邻已验证行插值，首尾用邻近偏移估算。不限制移动秒数，不用转写替换已有唱词。同名歌词的验证行过少且与转写的连续五音素重合率不足 22% 时，在同目录寻找候选 LRC。仅在多句 CTC 验证明显更好且候选无明显歧义时切换。JSON 的 source 指明实际采用的歌词文件，清洗副本始终沿用音频的文件名。JSON 的 timing 分为 verified（双重验证）、inferred（推算，需复核）和 original（原时间）。offset 以秒计，负数表示提前。无可靠依据时保留原时间。校正结果只写入任务目录。
-- **自动生成歌词**。在 V6 训练里先勾选「读取同名歌词」，再勾选「用本地 Whisper 补全缺失的日语歌词」。处理到的样本若缺少同名歌词，将使用本地 small.pt 转写人声，按段检查日语 CTC 对齐，再在样本目录新增 UTF-8 LRC。已有歌词优先。自动稿首行 `[by:LiteSVC Whisper ja]` 让引导权重乘以 0.3，校对全篇后可删除该行以使用正常权重。没有可靠文本的录音仍按弱监督训练。含汉字的转写需要下述本地词典。
-- **文本格式**。UTF-8。纯假名按发音拼写，例如助词 は 唱作 わ 时请写 わ。含日文汉字的行调用本地 Open JTalk。读音特殊的专名宜改写为发音假名或 LAB，例如 `a g a r i`。无时间戳的 LAB 直接填写音素，符号表见 `tools/checkpoints/ja/vocab.json`。LRC 用 `[00:12.30]あがり` 标出行首，下一行或空时间戳作为结束。不要把部分歌词作为整曲 TXT 强行对齐。明显不匹配时程序报错，仍需查看低权重音素。没有配置其他语言词表，外语歌词不适合这一监督路径。
-- **手工校正边界**。LAB 也支持逐行填写起始秒、结束秒和单个音素，如 `0.10 0.34 i`、`0.34 0.42 m`、`0.42 0.70 a` 分三行。时间相对输入录音，按 10 ms 取整，不能重叠，每段至少两帧。这种格式跳过自动定位，将已标时间窗的引导权重设为 1，空白区域由模型自行预测。请勿混用两种 LAB 格式。
-- **汉字依赖**。可选安装 `pyopenjtalk==0.4.1`，将 [Open JTalk 1.11 词典](https://github.com/r9y9/open_jtalk/releases/tag/v1.11.1) 解压到 `tools/checkpoints/open_jtalk_dic_utf_8-1.11/` 或使用该包已安装的本地词典。推理期间不会自动下载。
-
-**命令行**。训练清单为 JSON 数组，每项至少有相对路径 `name` 和 `split`（train 或 val）。每段 1–10 秒。可给单条记录加 `text` 或 `phones`，例如 `{"name":"a.wav","split":"train","text":"いま"}`。训练集至少两条，验证集至少一条，同一原始录音不要跨集合。以下命令使用已分离的单声道主唱。省略最后两个选项即可无歌词翻唱。
-
-```sh
-python -m litesvc train-v6 samples.json recordings model/rin outputs/rin-v6 --steps 320
-python -m litesvc convert-v6 lead.wav model/rin vocal.wav --checkpoint outputs/rin-v6/v6.pt --lyrics song.lrc --alignment alignment.tsv
-```
-
-训练时可用 `--phone-weight`、`--ctc-weight`、`--adv-weight`、`--pitch-weight` 和 `--energy-weight` 分别调节音素分类、生成音素序列、音素对抗、音高动态和能量包络损失。用 `--init` 对同一角色补充文字后微调。程序校验角色、底模摘要与有序训练检索库，重新训练读音识别器并重置优化器。使用新输出目录。要在工作室使用命令行训练结果，可将选中的 `v6.pt` 放入对应角色目录，先备份已有同名文件。工作室自行训练的结果发布到独立角色目录。
-
-**结构和训练目标**
-
-1. RMVPE 前五个局部峰与频谱前五个谐波候选合并。60 ms 频谱窗计算六阶谐波支持，Viterbi 在有声段选择连续路径。仅对持续且频谱证据充足的声部竞争区替换原轨迹。其他位置保留原有亚频格音高，并沿用 长音控制。候选并不保证一定属于主唱。
-2. Whisper 与 ContentVec 经双向 GRU 建模上下文，预测音素类别和边界。置信度控制音素嵌入和边界引导。独立时序卷积分支编码音高、速度、加速度、有声状态、可靠度、相对能量和能量变化，用仿射调制注入解码前的内容表示。NSF 保留预训练主体，联合更新角色嵌入和条件层。
-3. 随机裁剪 0.64、1.28、2.56、5.12 秒，短录音回退到可用长度。保留 Mel、Mel 差分与多尺度 STFT。增加波形周期性偏移及一、二阶变化损失、能量包络损失。可微周期性损失只检查 100–1100 Hz 参考音高附近的偏移，不能替代独立的 F0 评测。
-4. 训练时用真实录音的 Mel 训练轻量 CTC 读音网络，随后冻结参数，将生成音频的 CTC 损失回传给生成器。音素条件判别器区分真实匹配、真实错配、生成匹配三类样本。判别分数不参与选模。两项分别可将权重设为零关闭。无文本时使用自动音素，识别错误可能传到模型。
-5. `v6.json` 每行依次记录步数、验证总损失、Mel、Mel 差分、STFT、边界、辅助重建、音素分类、音高、能量、CTC。验证不输入歌词提示，取各条中央最多 2.56 秒。验证集不参与检索库构建、识别器或判别器训练。不同版本、标注和损失权重下不能直接比较总损失。
-
-设计参考包括 [CTC 强制对齐](https://docs.pytorch.org/audio/stable/tutorials/forced_alignment_tutorial.html)、[MELODIA 的连续候选轨迹](https://essentia.upf.edu/reference/std_PredominantPitchMelodia.html)、[Poly-SVC 的残留和声研究](https://arxiv.org/abs/2605.12310)、[SVCC 边界感知编码](https://arxiv.org/abs/2604.05526)、[VibE-SVC2 的音高与能量解耦](https://arxiv.org/abs/2606.17126)、[歌词与音高联合对齐](https://arxiv.org/abs/2202.01646)及[音素条件主唱分离](https://arxiv.org/abs/2609.06488)。本项目使用自建追踪和监督分支，不包含上述论文的完整模型。
-
-### V6 角色训练与翻唱
-
-在工作室选择「V6 旋律与咬字」和「训练新角色」，填写名称、样本类型与目录。至少需要 4 段不同的有效录音片段，默认最多选 160 段。工作室自动划分训练集和验证集。选择「仅训练并保存模型」，或选好目标歌曲后点击「一键训练并翻唱」。任务结束后自动选中新角色，支持 15 秒试听、检索强度、移调、八度修复、分轨与混音。V6 不使用浅扩散和声线分组。
-
-默认预热 400 步，联合训练 320 步，联合批大小为 2，每 80 步及结束时验证。融合网络与角色的初始学习率分别为 0.00035 和 0.00012，联合音素边界和 Mel 差分权重分别为 0.2 和 0.8，随机种子为 51。验证曲线见任务目录的 `v6.json`。复用历史任务后切换至「训练新角色」可继续调整参数。
-
-新角色的权重、检索库及描述文件单独保存在 `model/<任务编号>/`。请保留完整的 `model/rin/` 和 ContentVec，新角色依赖这套共享底模。训练还需要日语 CTC，其他语种的音素边界效果需自行试听。历史音轨仍可播放。复用旧任务时请确认已选择可用的 V6 角色。
-
-准备完整的角色目录及匹配的 `consonants.ts`。当前实现校验本地 Rin 解码器摘要，仅适用于这套底模。将 Whisper small、ContentVec 768 第 12 层、RMVPE 和日语音素 CTC 放在 `tools/checkpoints` 下，文件名见 `litesvc/acoustic/v6_data.py`。
-
-## V3.6 模型架构
+### V3.6
 
 ```text
-目标歌曲 ── BS-RoFormer ─┬─ 主唱 ── Whisper 内容特征 + RMVPE 基频 + 能量
-                        │                         ↓
-                        │              单角色声学模型 + 可选音色检索
-                        │                         ↓
-                        │              浅扩散细化 Mel 频谱
-                        │                         ↓
-                        │              PC-NSF-HiFiGAN → 翻唱人声
-                        └─ 伴奏 ─────────────────────→ 混音 → WAV / MP3
+人声 ── Whisper 两层内容特征 ── 128 维内容编码 ── 角色检索与声线控制 ──┐
+     └─ RMVPE 基频、清浊音、能量 ────────────────────────────────────┤
+                                                  声学模型 → 梅尔谱
+                                                        ↓
+                                           浅扩散 → PC-NSF → 干声
 ```
 
-| 模式 | 声音来源 | 适用场景 |
-|---|---|---|
-| V6 旋律与咬字 | 双编码器、主旋律追踪和可选音素对齐 | 翻唱和角色训练 |
-| V3.6 多声线 | 在同一角色底模上增加声线原型、四头余弦注意力和分组检索 | 同一歌手有多种唱法，需要切换音色和演唱细节 |
+- 声学模型使用原速和两种变速视图学习相同的发音内容，结合音高和能量预测角色梅尔谱。可选音域扩展逐级验证升调和降调后的预测，通过后再用于训练。
+- 多声线训练用同一角色的分组录音做对比学习。推理时通过四头余弦注意力和分组检索控制音色、颤音和力度。每个角色单独训练，声线分组用于区分同一歌手的不同唱法。
 
-每个角色单独训练。V3.6 用同组不同片段做监督对比学习，按组平衡采样。借鉴 [VibE-SVC2](https://arxiv.org/abs/2606.17126) 的独立控制思路，分别处理基频和线性能量的慢速轮廓与快速变化。声线模块在声学解码前调整颤音、力度和检索特征，在浅扩散后补偿频谱。没有分组时，V3.6 使用基础音色。
+### V6.5 咬字增强
+
+```text
+完整人声 → 主唱追踪与哼唱检测 → 基频、主唱活动和音节边界
+         ├─ Whisper + ContentVec ───────────→ 角色内容特征
+         ├─ 日语 CTC + 可选歌词 ────────────→ 音素与时长提示
+         └─ 多速率咬字分支 + 角色内音节检索 → 辅音和相邻元音过渡
+                              ↓
+               角色独立的 RVC 生成器 → 干声
+```
+
+1. **主唱追踪**结合基频候选、谐波、双声道差异及前后音节，减弱错位叠唱，保护主唱收尾。识别到哼唱时降低歌词约束，保留旋律。强叠唱或很轻的字头仍可能误判。
+2. **短辅音重建**用局部交叉注意力读取音素上下文，在 RVC 声学先验、解码入口和第一级上采样处调节字头。训练时使用 2.5 毫秒步长的瞬态监督和局部发音回读。
+3. **咬字增强**沿用 V3.6 的 Whisper 第 6、9 层、128 维内容编码、多速率一致性与梅尔谱差分监督。从当前角色的训练集建立辅音到元音的过渡索引，按上下文余弦相似度检索最多四条过渡。缺少可靠匹配时跳过该次检索。全程由同一角色的生成器合成，无需预先训练 V3.6。
 
 ## 项目架构
 
 ```text
 工作目录/
-├─ characters/                  可选，按角色存放训练素材
-├─ music/                       可选，WebUI 自动列出这里的目标歌曲
+├─ characters/角色名/           可选，WebUI 自动列出训练目录
+├─ music/                       可选，目标歌曲及同名歌词
 └─ LiteSVC/
-   ├─ Studio.bat                Windows 启动入口
+   ├─ Studio.bat                Windows 一键启动
    ├─ litesvc/
    │  ├─ __main__.py            命令行入口
-   │  ├─ acoustic/              音高、声学模型、音域反馈、浅扩散和声线
-   │  ├─ data/                  对白整理与切分
-   │  └─ web/                   网页、任务服务、分轨、训练与混音
-   ├─ requirements/             模块依赖
-   ├─ tools/checkpoints/        公共训练基础模型
-   ├─ model/                    WebUI 唯一角色库，每个角色或训练版本一个子目录
-   ├─ cache/
-   │  └─ webui/tracks/          歌声训练和目标翻唱共享的人声缓存
-   ├─ tools/stems/              分轨模型、代码和配置
-   ├─ tools/vocoder/pcnsf2025.oudep  训练和角色打包使用的声码器
-   ├─ outputs/studio/           训练中间文件、任务日志和音频
-   ├─ tests/                    模块测试
-   └─ ci/                       模块选择与 CI gate 检查
+   │  ├─ acoustic/              内容编码、声学训练、主唱检测与解码
+   │  ├─ data/                  对白整理和切分
+   │  └─ web/                   WebUI、任务调度、分轨、歌词处理、混音
+   ├─ requirements/             各模块依赖
+   ├─ tools/
+   │  ├─ checkpoints/           通用特征模型与主唱判别器
+   │  ├─ rvc/                   RVC 源码、配置和通用预训练权重
+   │  ├─ vocoder/               V3.6 声码器
+   │  └─ stems/                 BS-RoFormer 分轨工具
+   ├─ model/<角色包>/           WebUI 直接扫描的角色库
+   ├─ cache/webui/tracks/       训练与翻唱共享的人声分轨缓存
+   ├─ outputs/studio/<任务编号>/ 参数、日志、对齐记录与输出音频
+   ├─ tests/                    合成样本回归测试
+   └─ ci/                       模块检查与 CI gate
 ```
 
-[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) 描述了单角色训练与转换目标。音频、模型和缓存保存在本机。也可以从 WebUI 浏览其他本地目录，无需移动原文件。
+[项目规格 #1](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/issues/1) 说明单角色训练和转换的目标。录音和歌曲也可以放在其他位置，使用 WebUI 的「浏览」选择。
 
-## 使用指南
+## 训练与翻唱使用指南
 
-### 1. 配置环境
+### 1. 安装环境
 
-以下示例使用 Windows PowerShell、Git 和 Python 3.11。所有相对路径都从仓库根目录开始。首次安装需要联网，模型齐备后可以离线运行。
+以下命令使用 Windows PowerShell、Git 和 Python 3.11。在仓库根目录操作。重新打开终端后，请重新设置 `$py`。
 
 ```powershell
 git clone https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC.git
@@ -105,13 +79,15 @@ $py = ".\.venv\Scripts\python.exe"
 & $py -m pip install --upgrade pip
 ```
 
-**CPU 环境**适合检查流程和短音频试跑。
+**CPU 和 NVIDIA GPU 两种安装方式任选一种。**
+
+CPU 适合短音频试跑和检查流程。
 
 ```powershell
 & $py -m pip install -r requirements/web.txt
 ```
 
-**NVIDIA GPU 环境**建议用于训练和完整歌曲。跳过上面的 CPU 安装命令。按 [PyTorch 安装页](https://pytorch.org/get-started/locally/) 选择与显卡、驱动匹配的 CUDA 版本，在虚拟环境安装匹配的 torch 和 torchaudio。随后执行下面的命令，排除仓库为 CPU 测试固定的两个包。
+使用 NVIDIA GPU 训练时，先在 [PyTorch 安装页](https://pytorch.org/get-started/locally/) 选择与显卡和驱动匹配的 CUDA 构建。用 `& $py -m pip install` 安装匹配的 `torch` 和 `torchaudio`，再执行下列命令，跳过 CPU 测试专用的版本固定项。
 
 ```powershell
 $deps = Get-Content requirements/acoustic.txt, requirements/web.txt |
@@ -120,78 +96,113 @@ $deps = Get-Content requirements/acoustic.txt, requirements/web.txt |
 & $py -c "import torch, torchaudio; print(torch.__version__, torch.cuda.is_available()); print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
 ```
 
-确认输出含 `True` 和显卡名称。若显示 `CPU`，请先检查驱动和虚拟环境中的 PyTorch 版本。WebUI 自动选择可用的 CUDA 设备。
+GPU 环境应显示 `True` 和显卡名称。若显示 `CPU`，检查虚拟环境中的 PyTorch 构建及显卡驱动。直接再安装 `requirements/web.txt` 会将 PyTorch 换成 CPU 构建。
 
-### 2. 下载模型
+### 2. 下载模型和工具
 
-| 使用目的 | 需要准备 |
+按下表选择需要的部分。仅加载完整 V3.6 包翻唱干声时，所需的公共模型已经在包内。V6.5 的主唱判别和内容提取依赖仓库下的公共文件。
+
+| 用途 | 需要准备 |
 |---|---|
-| 用已有角色翻唱干声 | A 公共基础模型 + B 角色包 |
-| 用自己的对白或干声训练 | A 公共基础模型 |
-| 训练样本或目标曲目含伴奏 | 在上述基础上增加 C 分轨文件 |
+| 训练 V3.6 | A 和 B |
+| 训练 V6.5 咬字增强 | A、C 和 D |
+| 已有 V6.5 咬字增强包，仅翻唱 | A 和 C |
+| 训练录音或目标曲目带伴奏 | 另加 E |
+| V6.5 使用含汉字的日语歌词 | 另加 F |
 
-**A · 公共基础模型**
-
-按表中路径创建目录并保存文件。保留声码器的压缩格式。使用前请核对上游许可。
-
-| 下载 | 本地路径 |
-|---|---|
-| [Whisper Small 多语言版](https://openaipublic.azureedge.net/main/whisper/models/9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt) | `tools/checkpoints/small.pt` |
-| [RMVPE ONNX](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/main/rmvpe.onnx) | `tools/checkpoints/rmvpe.onnx` |
-| [PC-NSF-HiFiGAN 2025.02](https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep) | `tools/vocoder/pcnsf2025.oudep` |
-
-**B · 直接使用公开角色**
-
-从 [V3.5 Release](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/releases/tag/v3.5) 下载 [Lan](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/releases/download/v3.5/LiteSVC-Lan-v3.5.zip) 或 [Sakura](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/releases/download/v3.5/LiteSVC-Sakura-v3.5.zip) 及 [SHA256SUMS.txt](https://github.com/I-am-not-a-Yuzusoft-fan/LiteSVC/releases/download/v3.5/SHA256SUMS.txt)。将 ZIP 和校验文件放在仓库根目录，按下例核对并安装。安装另一个角色时改动第一行即可。
+使用有权使用的录音、模型和工具。分轨和 RVC 会加载本地 Python 代码，请核对上游来源及许可。按需创建目录，下载文件时保持表中的名称。
 
 ```powershell
-$role = "Lan"
-$zip = "LiteSVC-$role-v3.5.zip"
-$expected = (Get-Content SHA256SUMS.txt | Where-Object { $_.EndsWith("  $zip") }) -split '\s+'
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $expected[0]) { throw "SHA256 mismatch" }
-Expand-Archive -LiteralPath $zip -DestinationPath model
-Copy-Item tools/checkpoints/small.pt, tools/checkpoints/rmvpe.onnx -Destination "model/$role/"
-Copy-Item tools/vocoder/pcnsf2025.oudep "model/$role/vocoder.oudep"
+New-Item -ItemType Directory -Force -Path tools/checkpoints/ja, tools/vocoder, tools/stems/models/bs_roformer, model
 ```
 
-角色目录应有 `best.pt`、`diffusion.pt`、`voice.json` 和刚复制的三个文件。精简包只支持基础音色推理，WebUI 会关闭检索。公开仓库提供 V3.6 训练和推理代码，不含私人歌手权重、训练录音、检索库或续训数据。要使用多声线，请按第 5 节自行训练。
+**A · 通用特征模型**
 
-**C · 带伴奏歌曲的分轨文件**
+| 下载 | 保存路径 |
+|---|---|
+| [Whisper Small 多语言版](https://openaipublic.azureedge.net/main/whisper/models/9ecf779972d90ba49c06d968637d720dd632c55bbf19d441fb42bf17a411e794/small.pt) | `tools/checkpoints/small.pt` |
+| [RMVPE](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/rmvpe.onnx) | `tools/checkpoints/rmvpe.onnx` |
 
-从 [Music Source Separation Training 固定版本](https://github.com/ZFTurbo/Music-Source-Separation-Training/tree/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679) 获取下列实现和配置，另行下载 UVR 检查点。分轨会加载 Python 代码，请使用表中的固定版本。只使用对白和干声时可跳过此项。
+**B · V3.6 声码器**
 
-| 下载 | 保存位置 |
+下载 [PC-NSF-HiFiGAN](https://github.com/openvpi/vocoders/releases/download/pc-nsf-hifigan-44.1k-hop512-128bin-2025.02/pc_nsf_hifigan_44.1k_hop512_128bin_2025.02.oudep)，保存为 `tools/vocoder/pcnsf2025.oudep`，保持压缩格式。
+
+**C · V6.5 内容、音素与主唱判别**
+
+| 下载 | 保存路径 |
+|---|---|
+| [ContentVec 768 第 12 层](https://huggingface.co/ozada/onnx_rvc/resolve/73aba2944d5e02d7b64b99cb9fb6efb6d0ad0eea/vec-768-layer-12.onnx) | `tools/checkpoints/vec-768-layer-12.onnx` |
+| [日语 HuBERT 音素 CTC，48 类](https://huggingface.co/air-air/japanese-hubert-base-phoneme-ctc-v4-ONNX/resolve/a36617c5fbf7cfde02caa067716961c03cf4d87e/onnx/model_q4.onnx) | `tools/checkpoints/ja/model_q4.onnx` |
+| [YAMNet](https://huggingface.co/mydubber-org/yamnet-onnx/resolve/fc1697c7001385c7aead5a7411cf0474a4812a5d/yamnet.onnx) | `tools/checkpoints/yamnet.onnx` |
+
+首次使用时按顺序生成两个通用判别器。它们用合成样本在 CPU 上训练，由所有角色共享。已有对应文件时跳过。
+
+```powershell
+if (!(Test-Path tools/checkpoints/lead-v62.pt)) { & $py -m litesvc train-lead-v62 }
+if (!(Test-Path tools/checkpoints/lead-v63.pt)) { & $py -m litesvc train-lead-v63 }
+```
+
+**D · V6.5 角色声学训练**
+
+从 [RVC 固定版本](https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI/tree/2.2.231006) 获取源码。已有 `tools/rvc/` 时直接核对 `infer/lib/` 和 `configs/v1/40k.json` 是否存在。
+
+```powershell
+git clone --depth 1 --branch 2.2.231006 https://github.com/RVC-Project/Retrieval-based-Voice-Conversion-WebUI.git tools/rvc
+```
+
+下载下列两份通用权重，放在 `tools/rvc/` 的顶层。程序加载前校验文件摘要。
+
+| 下载 | 保存路径 |
+|---|---|
+| [RVC 生成器](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/pretrained_v2/f0G40k.pth) | `tools/rvc/f0G40k.pth` |
+| [RVC 判别器](https://huggingface.co/lj1995/VoiceConversionWebUI/resolve/e6d0c1a17da07c33557852f9dfa2bd44cc75737d/pretrained_v2/f0D40k.pth) | `tools/rvc/f0D40k.pth` |
+
+**E · 带伴奏歌曲分轨**
+
+使用 [Music Source Separation Training 固定版本](https://github.com/ZFTurbo/Music-Source-Separation-Training/tree/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679) 的实现和配置，配合 BS-RoFormer 317 权重。
+
+| 下载 | 保存路径 |
 |---|---|
 | [bs_roformer.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/bs_roformer.py) | `tools/stems/models/bs_roformer/bs_roformer.py` |
 | [attend.py](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/models/bs_roformer/attend.py) | `tools/stems/models/bs_roformer/attend.py` |
 | [317 配置](https://raw.githubusercontent.com/ZFTurbo/Music-Source-Separation-Training/050cae7345f4ac1e1e27e066c2c5cdc0a2cdb679/configs/viperx/model_bs_roformer_ep_317_sdr_12.9755.yaml) | `tools/stems/vocals.yaml` |
 | [BS-RoFormer 317 权重](https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/model_bs_roformer_ep_317_sdr_12.9755.ckpt) | `tools/stems/model_bs_roformer_ep_317_sdr_12.9755.ckpt` |
 
-升级旧工作区前先停止任务，将原 `checkpoints/`、`cache/stems/` 和 `cache/pcnsf2025.oudep` 分别迁至 `tools/checkpoints/`、`tools/stems/` 和 `tools/vocoder/pcnsf2025.oudep`。保留 `model/` 和共享分轨缓存。
+**F · 可选的日语汉字读音**
 
-使用其他角色的 V6 权重时，同时传入角色描述文件中的名称，例如 `--checkpoint model/setsuna-v6/v6.pt --voice Setsuna`。每次选择新的输出路径以避免覆盖。
+使用 `& $py -m pip install pyopenjtalk==0.4.1`，将 [Open JTalk 词典](https://github.com/r9y9/open_jtalk/releases/tag/v1.11.1) 解压至 `tools/checkpoints/open_jtalk_dic_utf_8-1.11/`，检查其中有 `sys.dic`。也可改用日语发音假名或音素 LAB。
 
-### 3. 一键启动
+### 3. 启动和识别角色包
 
-双击 [Studio.bat](Studio.bat)。启动器优先使用仓库中的 `.venv`，缺失时使用系统 Python。浏览器会打开 [本地工作室](http://127.0.0.1:7860/)。命令行也可以运行下面的命令，端口冲突时替换端口号。
+双击 [Studio.bat](Studio.bat)，或在仓库根目录运行下面的命令。默认打开 [本地工作室](http://127.0.0.1:7860/)。端口冲突时修改 `--port`。
 
 ```powershell
-.\.venv\Scripts\python.exe -m litesvc webui --port 7860
+& $py -m litesvc webui --port 7860
 ```
 
-服务只监听本机。保持终端开启，关闭网页后任务仍会继续。结束服务前请等待任务完成。配置好新角色后点「刷新列表」。
+保持终端开启。关闭网页不会停止训练，需中止时使用「停止当前任务」。如果已拿到完整角色包，解压到 `model/` 的直接子目录，点击「刷新列表」。每个角色包独占一个目录，保留其原始文件名。
 
-### 4. 用已有模型翻唱
+| 版本 | 角色包内的文件 |
+|---|---|
+| V3.6 完整包 | `voice.json`、`best.pt`、`bank.pt`、`diffusion.pt`、`small.pt`、`rmvpe.onnx`、`vocoder.oudep`。多声线包另含 `styles.pt` 和 `labels.json` |
+| V6.5 咬字增强 | `base.json`、`generator.ts`、`v6.pt`、`v6.json`、`v6-role.json`、`diction36.pt`、`transitions36.pt` |
 
-1. 在「使用已有模型」选择版本、角色和声线。精简包没有独立声线。在 V3.6 的声线列表选择「基础音色」。
-2. 从列表或「浏览」选择目标歌曲，支持 WAV、FLAC、OGG 和 MP3。带伴奏时开启「自动分离人声与伴奏」，可先点「仅分轨」检查主唱。输入干声时关闭分轨，输出也不会自动添加伴奏。
-3. 首次建议保持原调。整体移调以半音为单位，同步改变人声和伴奏。调整人声、伴奏增益时使用 dB。完整模型可以调检索强度，V3.6 声线还可以单独调颤音、力度和声线特征。
-4. 选择有人声的起点，点「试听 15 秒」。检查咬字和长音，按需调整八度修复，V3.6 还可调整浅扩散步数和强度。试听独立分轨，边界可能与整曲略有差异。
-5. 点「生成完整翻唱」，等待「已完成」。在「试听与下载」切换音轨或打开目录。可从历史任务套用参数再次生成。
+V6.5 的咬字分支和索引都绑定本角色的 `v6.pt` 摘要。请整体复制角色目录。没有角色包时，直接选择「训练新角色」。已有模型可以跳至第 6 步。
 
-### 5. V3.6 从样本训练到完整翻唱
+### 4. 准备训练样本
 
-先准备有权使用的同一角色录音。每次只训练一个角色，避免把不同歌手放在同一个训练目录。多声线可按下面的方式组织，选择 `歌手A` 为样本根目录。
+每个样本根目录只放一个角色。录音支持 WAV、FLAC、OGG 和 MP3，单声道或双声道均可。优先选择无削波、少混响、没有其他人说话或合唱的素材。训练样本和准备翻唱的曲目分开放置。
+
+| 样本类型 | 操作 |
+|---|---|
+| 对白 / 说话 | 直接读取录音，适用于两版 |
+| 歌声 · 自动分轨 | 输入带伴奏歌曲，先按第 2 步 E 配置分轨工具 |
+| 歌声 · 已有干声 | 输入分离好的人声，跳过伴奏分离 |
+| 同角色混合 · 对白与歌声干声 | 仅 V6.5，先将带伴奏的录音分轨 |
+
+WebUI 会切片、去重并划分训练集和验证集。每组至少需要 4 个有效片段，默认最多选取 160 个片段。短于 1.8 秒或有效人声不足的素材可能被过滤。
+
+**V3.6 多声线示例**
 
 ```text
 characters/歌手A/
@@ -203,26 +214,69 @@ characters/歌手A/
    └─ 歌曲四.wav
 ```
 
-1. 选择「训练新角色」，填写角色名，浏览样本文件夹。对白选「对白 / 说话」，带伴奏的训练歌选「歌声 · 自动分轨」，已分离的人声选「歌声 · 已有干声」。
-2. 使用 V3.6 歌声训练时，上例选「每个子目录一种声线」。也可以按文件名分组。至少两组，每组至少 4 段有效片段。单一唱法选「不分组」。对白直接训练基础音色。建议每种唱法准备多首录音，减少模型记住单首歌混音的风险。
-3. 在「样本与训练设置」查看片段上限和各阶段步数。默认最多选 160 段，每段最长 7 秒，过滤短于 1.8 秒或有效人声不足的片段。音域扩展要求至少 16 个有声比例超过 55% 的训练片段，每级最多尝试 3 次，通过阈值为 95%。条件不足或首级未通过时使用原调底模。
-4. 选好目标歌曲，按第 4 节设置分轨和参数。点击「一键训练并翻唱」，系统依次完成样本处理、特征提取、声学训练、可选音域反馈、浅扩散、可选声线训练、目标分轨、转换和混音。多声线默认使用按名称排序的第一组。若要指定其他声线，先点「仅训练并保存模型」，再在「使用已有模型」中选择训练结果和声线。
-5. 在「运行日志」查看进度。每次任务保存在独立的 `outputs/studio/<任务编号>/`。训练成功后会将完整推理包独立保存到 `model/<任务编号>/`。WebUI 只扫描 `model/` 的直接子目录，显示角色名和版本。清理任务目录不影响推理，但会删除训练过程、续训数据和试听记录。任务失败时检查 `run.log` 末尾的提示。若模型列表为空，先检查角色目录是否多嵌套了一层、六个文件是否齐全。
+选择 `歌手A` 作为根目录，并选择「每个子目录一种声线」。也可选择「每首歌一种声线」。分组训练至少需要两组。只有一种唱法时使用「不分组」，对白按基础音色训练。
 
-| 输出 | 用途 |
+**V6.5 可选日语歌词**
+
+将同名歌词放在训练录音旁，例如 `song.wav` 和 `song.lrc`，勾选「读取同名歌词，强制对齐音素」。支持日语 TXT、带时间戳的 LRC 和音素 LAB。无歌词时使用音频预测。LAB 的每行可以写起始秒、结束秒和音素，例如 `0.10 0.18 k`。
+
+- 双语 LRC 可开启自动清洗。歌词时间有偏移时开启 Whisper 校时，时间已准确时可以关闭。清洗结果保存到任务的 `cleaned/` 目录。
+- 勾选「用本地 Whisper 补全缺失的日语歌词」会在训练录音旁新建缺失的同名 LRC。自动稿可能有误，建议复核。原有歌词不会被覆盖。
+- 训练歌词和目标歌曲歌词分别设置。目标歌词只引导本次翻唱。
+
+### 5. 训练、保存与续训
+
+1. 选择版本，点击「训练新角色」，填写角色名称、样本类型及「训练样本文件夹」。首次训练先用默认参数，确认日志中的有效片段数和样本分组。
+2. 按下表设置训练流程。V6.5 新角色选择「独立训练新角色」，会从通用 RVC 权重开始。咬字分支和音节索引自动生成。
+3. 点击「仅训练并保存模型」。若要训练结束后立即翻唱，先按第 6 步选择歌曲和参数，再点击「一键训练并翻唱」。V3.6 多声线一键流程默认使用排序后的第一组，指定声线时可先单独训练。
+4. 在「运行日志」查看进度。成功后新包保存到 `model/<任务编号>/` 并自动选中。若任务中断，请先查看 `outputs/studio/<任务编号>/run.log` 末尾的错误。
+
+| 阶段 | 默认设置 |
 |---|---|
-| `mix.mp3`、`mix.wav` | 翻唱成品 |
-| `lead.wav`、`backing.wav` | 目标主唱与分轨伴奏，未分轨时没有伴奏文件 |
-| `vocal.wav` | 转换后的人声 |
-| `request.json`、`run.log` | 运行参数和日志 |
-| `model/<任务编号>/`（仓库根目录下） | 独立推理包，含声学权重、检索库、浅扩散、推理依赖及可选的 `styles.pt` 和 `labels.json` |
+| V3.6 声学训练 | 3000 步。可选音域扩展需要至少 16 个高有声比例训练片段，升降调分别验证，阈值 95%，每级最多尝试 3 次 |
+| V3.6 浅扩散和声线 | 浅扩散 1400 步，启用分组后额外训练声线 900 步 |
+| V6.5 角色声学训练 | 独立 RVC 320 步，融合预热 400 步，联合训练 320 步。默认实际批大小 2，联合训练梯度累积 2 次 |
+| V6.5 咬字增强 | 训练 1600 步，按验证损失选择权重，并从训练集建立音节索引 |
 
-### 6. 复用与清理分轨缓存
+**续训 V6.5** 时输入原角色名，在「训练起点」选择同名增强包。使用相同的样本、歌词、切分和预处理设置。系统校验角色、清单和检索库后复用该角色的 RVC，跳过初始 RVC 训练并在新目录保存更新后的模型。增删素材或更换角色时选择独立训练。
 
-歌声训练、仅分轨和翻唱共用 `cache/webui/tracks/`。首次分轨会保存双声道人声，伴奏由输入减去人声得到。更换角色或调整翻唱参数时，只要解码后的音频和分轨版本相同，日志就会显示「复用分轨缓存」。15 秒试听与整曲分别缓存。无法读取或格式不符的缓存会自动重建。
+### 6. 选择歌曲、试听和翻唱
 
-1. 等待训练、分轨和翻唱任务结束，关闭 WebUI。
-2. 打开仓库下的 `cache/webui/tracks/`，仅删除需要清理的哈希命名 WAV 文件。目录不存在时无需操作。旧版 `cache/studio/` 中的同名文件可在停机时移入新目录，遇到重名时保留新版文件。
-3. 重新启动 WebUI。对已清理的曲目执行「仅分轨」会重建缓存，再次运行时可从日志确认复用。
+1. 在「使用已有模型」选择版本和角色。V3.6 可选择基础音色或独立声线。V6.5 自动启用咬字增强。
+2. 在「目标歌曲」选择曲目或浏览本地文件。带伴奏的歌曲勾选「自动分离人声与伴奏」，可以先点「仅分轨」检查人声。已有人声干轨时取消勾选。
+3. 使用 V6.5 时，可在「目标歌曲 · 强制音素对齐」指定歌词，或读取同名文件。存在多份同名歌词时手动选一份。无歌词可开启 Whisper 日语转写，也可关闭对齐直接转换。听到错字时先检查歌词版本、时间戳与分轨人声。
+4. 先保持原调和默认检索强度，选有人声的起点点击「试听 15 秒」。启用歌词引导时先转换整曲再截取试听，等待时间较长。对比同一段的字头、尾音、角色音色和音高衔接。
+5. 在「高级翻唱设置」按需微调。只比较干声时勾选「仅导出翻唱纯人声」。点击「生成完整翻唱」，在「试听与下载」切换音轨或打开任务目录。
 
-请保留 `tools/stems/`、`tools/vocoder/pcnsf2025.oudep` 和其他运行依赖。清理分轨缓存不会删除 `model/` 中的角色或 `outputs/studio/` 中的成品。缓存含本地人声，请勿上传。
+| 参数 | 调整建议 |
+|---|---|
+| 整体移调 | 以半音为单位，范围 −12 到 +12。存在伴奏时同步移调，先小幅试听 |
+| 音色检索强度 | 默认 1。若连续音节听起来僵硬，逐步降低并比较角色相似度。V6.5 调到 0 仍使用咬字分支的直接预测 |
+| 音高修复 | 默认开启。滑音或装饰音被过度平滑时，用同一段关闭修复做对照 |
+| 浅扩散、颤音、力度与声线特征 | V3.6 可调整浅扩散步数和强度，后三项在多声线模式下可调 |
+| 翻唱人声、伴奏音量 | 按 dB 调整混音平衡。评估发音时先单听 `vocal.wav` |
+
+### 7. 查看结果与管理缓存
+
+每次任务单独保存在 `outputs/studio/<任务编号>/`。可以在「历史任务」中查看结果和套用参数。旧任务缺少兼容模型时，请重新选择当前版本和角色。
+
+| 文件或目录 | 用途 |
+|---|---|
+| `vocal.wav` | 44.1 kHz、24 位的转换干声。只导出人声时不生成混音与伴奏 |
+| `lead.wav`、`backing.wav` | 分轨人声与伴奏。人声可能包含叠唱，未分轨时没有伴奏文件 |
+| `mix.wav`、`mix.mp3` | 完整混音或试听片段 |
+| `request.json`、`run.log` | 任务参数与日志 |
+| `samples.json` | 角色训练样本清单，建议保留 |
+| `cover-lyrics/`、`alignment.tsv` | 使用目标歌词时的处理记录与音素位置，按实际引导方式生成 |
+
+歌声训练和目标翻唱共用 `cache/webui/tracks/`。输入和分轨版本一致时复用双声道人声。需要释放空间时，先等待任务结束并关闭工作室，只清理该目录下需要重建的哈希命名 WAV。保留 `tools/`、`model/`、原始录音和需要复用的任务记录。
+
+### 8. 常见问题
+
+| 现象 | 检查方法 |
+|---|---|
+| 角色列表为空 | 确认版本正确，角色目录在 `model/` 的下一层，文件齐全。V6.5 还需咬字权重和音节索引。补齐后刷新列表 |
+| 训练提示有效片段不足 | 检查样本类型、分轨结果和录音时长。多声线模式逐组检查，可增加素材或提高片段上限 |
+| 提示权重校验不匹配 | 重新下载对应文件，确认没有下载成网页或 Git LFS 指针。角色模型请整包恢复 |
+| 歌词错位或哼唱出现多余发音 | 单听分轨人声，检查同名歌词是否来自相同编曲，复核对齐记录，并与关闭目标歌词引导的结果比较 |
+| 导出后找不到混音 | 检查是否只运行了分轨、训练或纯人声导出。已有干声输入需要自行提供伴奏才能得到带伴奏的歌曲 |

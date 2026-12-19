@@ -125,6 +125,48 @@ class Melody(unittest.TestCase):
 
 
 class Training(unittest.TestCase):
+    def test_contrast_penalizes_misplaced_high_band(self):
+        from litesvc.acoustic.v6_train import clarity_loss
+
+        x = torch.zeros(1, 10, 80)
+        x[:, :3, 51:66] = 2
+        self.assertEqual(float(clarity_loss(x, x)[0]), 0)
+        shifted = x.flip(1).requires_grad_()
+        t, e = clarity_loss(shifted, x)
+        self.assertEqual(float(e), 0)
+        t.backward()
+        self.assertGreater(float(shifted.grad.abs().sum()), 0)
+
+    def test_rvc_alignment(self):
+        from litesvc.acoustic.v6_rvc import crop
+
+        f = torch.arange(90)
+        c, frequency, audio, lengths, sid = crop(
+            [(f[:, None], f, f.repeat_interleave(400))], "cpu", False
+        )
+        torch.testing.assert_close(c[:, :, 0], frequency)
+        torch.testing.assert_close(frequency, audio[:, ::400])
+        self.assertEqual(lengths.item(), 64)
+        self.assertEqual(sid.item(), 0)
+
+    def test_independent_role_rejects_mismatched_name_or_checkpoint(self):
+        from litesvc.acoustic.v6_train import write_profile
+        from litesvc.acoustic.v6_decode import synthesize
+
+        with TemporaryDirectory() as tmp:
+            bundle = Path(tmp)
+            manifest = bundle / "samples.json"
+            manifest.write_text("[]")
+            (bundle / "base.json").write_text("{}")
+            checkpoint = bundle / "v6.pt"
+            checkpoint.write_bytes(b"first")
+            write_profile(bundle, "Sakura", manifest, {"joint": 320}, "speech")
+            with self.assertRaisesRegex(ValueError, "角色配置"):
+                synthesize(None, [], bundle, "cpu", voice="Rin")
+            checkpoint.write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                synthesize(None, [], bundle, "cpu", voice="Sakura")
+
     def test_voice_guidance_and_head_gradients(self):
         n = 64
         f = torch.full((1, n), 300.0)

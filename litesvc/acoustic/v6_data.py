@@ -21,7 +21,7 @@ def encoder(path, device):
 
 
 @torch.no_grad()
-def semantic(enc, x, n):
+def semantic(enc, x, n, *, separate=False, rate=16000):
     import whisper
 
     wave = F.pad(torch.from_numpy(x).to(enc.conv1.weight.device), (0, 3200))
@@ -34,6 +34,13 @@ def semantic(enc, x, n):
         if i in (5, 8):
             layers.append(F.layer_norm(h[0], (768,)))
     pos = torch.arange(n, device=h.device) / 2
+    if separate:
+        # Preserve the V3.6 pair and align resampled views on the original clock.
+        pos = (pos * (rate / 16000)).clamp_max(h.shape[1] - 1)
+        pair = torch.cat(layers, dim=-1)
+        return torch.lerp(
+            pair[pos.long()], pair[pos.ceil().long()], pos.frac()[:, None]
+        )
     return (
         torch.lerp(
             layers[0][pos.long()] + layers[1][pos.long()],
@@ -44,7 +51,17 @@ def semantic(enc, x, n):
     )
 
 
-def prepare(manifest, root, models, folder, device):
+def prepare(
+    manifest,
+    root,
+    models,
+    folder,
+    device,
+    *,
+    filter_harmony=False,
+    v62=False,
+    v64=False,
+):
     import soundfile as sf
 
     torch.set_num_threads(3)
@@ -62,6 +79,16 @@ def prepare(manifest, root, models, folder, device):
         if not RATE <= len(y) <= 10 * RATE:
             raise ValueError("Use 1 to 10 second clips")
         y *= 0.85 / max(0.05, abs(y).max())
+        timeline = None
+        if filter_harmony and v62:
+            from .v62_lead import analyze
+
+            y, timeline, _ = analyze(y, models, pitch)
+        elif filter_harmony:
+            from . import v6_pitch
+
+            timeline = v6_pitch.timeline(y, pitch, competitors=True)
+            y = v6_pitch.filter_harmony(y, timeline)
         x = resample_poly(y, 160, 441)
         _, _, c, f, *extra = next(
             features(
@@ -70,6 +97,7 @@ def prepare(manifest, root, models, folder, device):
                 pitch,
                 session=session,
                 with_confidence=True,
+                timeline=timeline,
             )
         )
         # Resampling rounds up. V6 energy and F0 must cover the same full hops.
@@ -89,7 +117,9 @@ def prepare(manifest, root, models, folder, device):
                 guide = F.pad(guide, (0, 0, 0, n - len(guide)))
             guide = guide[:n]
         logits = (
-            None if guide is not None else phone_logits(x, models / "ja/model_q4.onnx")
+            None
+            if guide is not None and not v64
+            else phone_logits(x, models / "ja/model_q4.onnx")
         )
         torch.save(
             dict(

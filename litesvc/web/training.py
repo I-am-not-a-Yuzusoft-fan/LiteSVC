@@ -10,7 +10,7 @@ import soundfile as sf
 import torch
 import torchaudio
 from ..acoustic import curriculum, diffusion, nsf, nsf_train, pitch, styles
-from .library import ROOT, files, save, publish
+from .library import V6_VERSIONS, LEAD_VERSIONS, ROOT, files, save, publish
 from .stems import RATE, load_audio, separator, cached_isolate, lead
 
 MODELS = ROOT / "tools/checkpoints"
@@ -59,7 +59,16 @@ def candidates(cfg, run, device):
         x = load_audio(p)
         if cfg["kind"] == "song":
             x = cached_isolate(x, device)
-        song_guide = transcripts.guide(p, lead(x)) if transcripts else None
+            if cfg.get("train_solo"):
+                from .stems import solo
+
+                x = solo(x, device)
+        full = cfg.get("version") in LEAD_VERSIONS and cfg["kind"] != "speech"
+        song_guide = (
+            transcripts.guide(p, x.mean(1) if full else lead(x))
+            if transcripts
+            else None
+        )
         count = 0
         for a in range(0, len(x), 7 * RATE):
             if len(clips) >= cfg["limit"] or count >= max(
@@ -69,7 +78,7 @@ def candidates(cfg, run, device):
             chunk = x[a : a + 7 * RATE]
             if len(chunk) < 1.8 * RATE:
                 continue
-            y = lead(chunk)
+            y = chunk.mean(1) if full else lead(chunk)
             if y.std() < 0.004:
                 continue
             y *= min(0.12 / y.std(), 0.89 / np.max(np.abs(y)))
@@ -83,7 +92,7 @@ def candidates(cfg, run, device):
             f = tracker(audio, t.numpy(), 0.03)["f0"]
             voiced = (f > 65) & (r.numpy() > 0.012)
             if (
-                voiced.mean() < (0.18 if cfg["kind"] == "speech" else 0.36)
+                voiced.mean() < (0.18 if cfg["kind"] in ("speech", "mixed") else 0.36)
                 or voiced[::2].sum() < 32
             ):
                 continue
@@ -105,6 +114,10 @@ def candidates(cfg, run, device):
             count += 1
             seen.add(digest)
     separator.cache_clear()
+    if cfg.get("train_solo"):
+        from .stems import karaoke_model
+
+        karaoke_model.cache_clear()
     return clips
 
 
@@ -189,53 +202,157 @@ def prepare(cfg, run, device):
     )
 
 
-def train_character(cfg, run, device):
-    from tempfile import TemporaryDirectory
+def prepare_character(cfg, run, folder, device):
     from ..acoustic import v6_data
-
-    from ..acoustic.v6_train import fit
 
     clips = candidates(cfg, run, device)
     partition(clips)
     manifest = run / "samples.json"
+    for row in clips:
+        row["name"] = row["digest"] + ".wav"
+        sf.write(folder / row["name"], row.pop("y"), RATE, subtype="FLOAT")
+        row.pop("f")
+        if "guide" in row:
+            torch.save(row.pop("guide"), folder / (row["name"] + ".guide"))
+            row["aligned"] = True
+    save(manifest, clips)
+    print("提取 Whisper、ContentVec 与音素边界", len(clips), "段", flush=True)
+    v6_data.prepare(
+        manifest,
+        folder,
+        MODELS,
+        folder / "features",
+        device,
+        filter_harmony=cfg["kind"] != "speech",
+        v62=cfg["version"] in LEAD_VERSIONS,
+        v64=cfg["version"] in ("6.4", "6.5"),
+    )
+    return manifest
+
+
+def train_character(cfg, run, device):
+    from tempfile import TemporaryDirectory
+
     with TemporaryDirectory(dir=run) as tmp:
         folder = Path(tmp)
-        for row in clips:
-            row["name"] = row["digest"] + ".wav"
-            sf.write(folder / row["name"], row.pop("y"), RATE, subtype="FLOAT")
-            row.pop("f")
-            if "guide" in row:
-                torch.save(row.pop("guide"), folder / (row["name"] + ".guide"))
-                row["aligned"] = True
-        save(manifest, clips)
-        print("提取 Whisper、ContentVec 与音素边界", len(clips), "段", flush=True)
-        v6_data.prepare(manifest, folder, MODELS, folder / "features", device)
-        settings = cfg["v6_settings"].copy()
-        steps = settings.pop("joint")
-        print("V6", "融合预热、联合训练与验证", steps, "步", flush=True)
-        stage = folder / "role"
-        stage.mkdir()
-        fit(
+        prepare_character(cfg, run, folder, device)
+        return fit_character(cfg, run, folder, device)
+
+
+def initialize_role(cfg, run, stage):
+    from .library import voices, can_initialize, read
+    from ..acoustic.features import verify
+
+    previous = voices().get(cfg["init_model"], {})
+    if not can_initialize(previous, cfg["version"], cfg["role"]):
+        raise ValueError("续训仅支持同角色的独立 ContentVec 模型")
+    base = previous["bundle"]
+    profile = read(base / "v6-role.json")
+    try:
+        verify(run / "samples.json", profile["manifest_sha256"])
+    except ValueError as error:
+        raise ValueError(
+            "续训样本与原角色清单不符，请核对素材、切分和预处理设置"
+        ) from error
+    verify(previous["checkpoint"], profile["checkpoint_sha256"])
+    for name in ("generator.ts", "base.json"):
+        shutil.copyfile(base / name, stage / name)
+    return previous["checkpoint"]
+
+
+def fit_character(cfg, run, folder, device):
+    settings = cfg["v6_settings"].copy()
+    steps = settings.pop("joint")
+    from ..acoustic import v6_rvc
+
+    stage = folder / "role"
+    stage.mkdir()
+    init = None
+    rvc_steps = settings.pop("rvc_steps")
+    if cfg.get("init_model"):
+        init = initialize_role(cfg, run, stage)
+        print("已校验同角色清单和权重，复用独立 RVC", cfg["init_model"], flush=True)
+    else:
+        v6_rvc.fit(
             folder / "features",
-            ROOT / "model/rin",
-            stage / "v6.pt",
+            v6_rvc.source(ROOT / "tools"),
+            stage,
             device,
-            steps,
-            voice=cfg["role"],
-            **settings,
+            rvc_steps,
+            settings["seed"],
+            settings["batch_size"],
         )
-        if not (stage / "v6.pt").is_file():
-            raise ValueError("验证未产生有效权重")
-        shutil.copyfile(stage / "v6.json", run / "v6.json")
-        save(stage / "v6-role.json", dict(voice=cfg["role"]))
-        stage.rename(ROOT / "model" / run.name)
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    return finish_character(cfg, run, folder, device, steps, settings, init=init)
+
+
+def finish_character(cfg, run, folder, device, steps, settings, *, init=None):
+    from ..acoustic.v6_train import fit, write_profile
+    from ..acoustic import v6_content, v6_tone, v64_phone, v65_generator
+
+    stage = folder / "role"
+    manifest = run / "samples.json"
+    print("V6 角色生成器已就绪 · 冻结预热与联合微调", steps, flush=True)
+    fit(
+        folder / "features",
+        stage,
+        stage / "v6.pt",
+        device,
+        steps,
+        voice=cfg["role"],
+        phrase=cfg.get("phrase", False),
+        v64=cfg["version"] == "6.4",
+        v65=cfg["version"] == "6.5",
+        init=init,
+        **settings,
+    )
+    if not (stage / "v6.pt").is_file():
+        raise ValueError("验证未产生有效权重")
+    if cfg.get("diction36"):
+        from ..acoustic import v65_diction
+
+        curve = v65_diction.fit(
+            folder / "features", MODELS, stage, device, seed=settings["seed"]
+        )
+        save(
+            run / "diction36.json",
+            dict(curve=curve, weights=v65_diction.signature(stage / v65_diction.FILE)),
+        )
+    shutil.copyfile(stage / "v6.json", run / "v6.json")
+    profile = dict(
+        cfg["v6_settings"],
+        content=v6_content.FORMAT,
+        phrase_readback=cfg.get("phrase", False),
+        frontend="v6.2" if cfg["version"] in LEAD_VERSIONS else "v6",
+    )
+    if cfg["version"] in ("6.4", "6.5"):
+        profile.update(
+            frontend="v6.4", phrase_readback=True, articulation=v64_phone.FORMAT
+        )
+    if cfg["version"] == "6.5":
+        profile.update(frontend="v6.5", generator=v65_generator.FORMAT)
+    if init is not None:
+        profile.update(init_model=cfg["init_model"], rvc_steps=0)
+    write_profile(
+        stage,
+        cfg["role"],
+        manifest,
+        profile,
+        cfg["kind"],
+        spectrum=v6_tone.calibration(folder / "features"),
+    )
+    (ROOT / "model").mkdir(exist_ok=True)
+    stage.rename(ROOT / "model" / run.name)
     save(run / "voice-ready.json", dict(name=cfg["role"], labels=[]))
     return []
 
 
 def train(cfg, run, device):
-    if cfg["version"] == "6":
+    if cfg["version"] in V6_VERSIONS:
         return train_character(cfg, run, device)
+    if cfg["version"] != "3.6":
+        raise ValueError("已停用的训练版本")
     base = run / "base"
     model = run / "range"
     name = cfg["role"]

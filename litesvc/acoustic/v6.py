@@ -85,8 +85,12 @@ class Dynamics(nn.Module):
 
 
 class Singer(Fusion):
-    def __init__(self):
+    def __init__(self, *, role_content=False):
         super().__init__()
+        if role_content:
+            from .v6_content import RoleUnits
+
+            self.role_units = RoleUnits()
         self.pitch = Dynamics(5)
         self.energy = Dynamics(2)
         self.context = nn.GRU(128, 64, batch_first=True, bidirectional=True)
@@ -96,13 +100,36 @@ class Singer(Fusion):
         self.mix_norm = nn.LayerNorm(128)
         self.contour = nn.Linear(128, 3)
 
-    def forward(self, c, w, ref, f, dynamics, guide=None):
+    def forward(
+        self,
+        c,
+        w,
+        ref,
+        f,
+        dynamics,
+        guide=None,
+        *,
+        return_content=False,
+        retrieval=1.0,
+        protection=None,
+        phone_strength=1.0,
+        return_context=False,
+    ):
+        if hasattr(self, "role_units") and self.training:
+            # Clip-constant perturbations cannot create spurious phone boundaries.
+            gain = torch.randn_like(c[:, :1]) * 0.12 + 1
+            c = c * F.dropout(gain, p=0.08, training=True)
         local = self.mix(torch.cat((self.vec(c), self.whisper(w)), -1))
         context, _ = self.context(local)
-        h = local + context
+        content = h = local + context
         phone = self.phone(h)
         edge = self.boundary(h.transpose(1, 2)).squeeze(1)
         prob = edge.sigmoid()
+        acoustic_context = content
+        signals = None
+        if hasattr(self, "articulation") and guide is not None:
+            content, signals = self.articulation(content, guide, phone_strength)
+            h = content
         embedding = phone.softmax(-1) @ self.embedding.weight
         if guide is not None:
             # Transcript dropout during training makes text-free conversion possible.
@@ -117,6 +144,10 @@ class Singer(Fusion):
                 confidence.unsqueeze(-1),
             )
             prob = torch.lerp(prob, guide[:, :, 2], confidence)
+        if protection is not None:
+            # A boundary shared by the two input views cannot be pooled away.
+            prob = torch.maximum(prob, protection * 0.88)
+            retrieval = retrieval * (1 - 0.75 * protection[..., None])
         pooled = phone_pool(h, prob)
         h = torch.lerp(h, pooled, 0.65 * (1 - prob[:, :, None])) + 0.3 * embedding
         control = torch.cat(
@@ -124,13 +155,26 @@ class Singer(Fusion):
         )
         scale, shift = self.affine(control).chunk(2, -1)
         h = self.mix_norm(h * (1 + 0.25 * scale.tanh()) + 0.35 * shift)
-        strength = (0.22 + 0.33 * (f > 0).float()) * (1 - 0.45 * prob)
-        units = torch.lerp(c, ref, strength.unsqueeze(-1))
-        units = (
-            units
-            + 0.35 * c.square().mean(-1, keepdim=True).sqrt() * self.residual(h).tanh()
-        )
-        return units, edge, self.mel(h), phone, self.contour(h)
+        if hasattr(self, "role_units"):
+            units, content = self.role_units(content, h, ref, f, prob, retrieval)
+            units = units + 0.35 * self.role_units.scale * self.residual(h).tanh()
+            if signals is not None:
+                units = self.articulation.modulate(units, self.role_units, signals)
+        else:
+            strength = (0.22 + 0.33 * (f > 0).float()) * (1 - 0.45 * prob)
+            if getattr(self, "protect_onsets", False):
+                strength = strength * (0.12 + 0.65 * (f > 0).float()) * (1 - 0.8 * prob)
+            units = torch.lerp(c, ref, strength.unsqueeze(-1))
+            units = (
+                units
+                + 0.35
+                * c.square().mean(-1, keepdim=True).sqrt()
+                * self.residual(h).tanh()
+            )
+        outputs = units, edge, self.mel(h), phone, self.contour(h)
+        if return_context:
+            return *outputs, content, acoustic_context
+        return (*outputs, content) if return_content else outputs
 
 
 class Reader(nn.Module):

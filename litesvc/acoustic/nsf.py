@@ -346,6 +346,8 @@ def synthesize(
     diffusion_strength=0.65,
     style=None,
     semitones=0,
+    shared_models=None,
+    shared_vocoder=None,
 ):
     from .singing import repair_octaves
 
@@ -354,10 +356,11 @@ def synthesize(
     audio = torchaudio.functional.resample(torch.from_numpy(wav), sr, 16000)
     if device == "cuda":
         torch.cuda.reset_peak_memory_stats()
-    verify(bundle / "rmvpe.onnx", pitch.DIGEST)
-    raw = pitch.Pitch(bundle / "rmvpe.onnx")(audio, seconds.numpy(), threshold=0.03)[
-        "f0"
-    ]
+    shared_models = shared_models or bundle
+    verify(shared_models / "rmvpe.onnx", pitch.DIGEST)
+    raw = pitch.Pitch(shared_models / "rmvpe.onnx")(
+        audio, seconds.numpy(), threshold=0.03
+    )["f0"]
     f0 = torch.from_numpy(repair_octaves(raw) if repair else raw)
     octave_frames = int(np.count_nonzero(raw != f0.numpy()))
     if natural or target_voice:
@@ -369,7 +372,7 @@ def synthesize(
             )
         f0 = f0 * (2 ** (semitones / 12))
     start = time.perf_counter()
-    units = Units(bundle / "small.pt", device)(audio, seconds)
+    units = Units(shared_models / "small.pt", device)(audio, seconds)
     model = Singer.from_weights(bundle / "best.pt")
     model.eval().to(device)
     codes = model.encode(units.to(device))
@@ -442,7 +445,9 @@ def synthesize(
     if len(valid):
         contour = np.interp(np.arange(len(f0)) - 0.5, valid, np.log(f0.numpy()[valid]))
         drive = torch.from_numpy(np.exp(contour).astype("float32"))
-    signal = vocode(bundle / "vocoder.oudep", mel.clamp(-11.51, 3), drive)
+    signal = vocode(
+        shared_vocoder or bundle / "vocoder.oudep", mel.clamp(-11.51, 3), drive
+    )
     n = round(len(wav) * RATE / sr)
     if (
         abs(len(signal) - n) > HOP
